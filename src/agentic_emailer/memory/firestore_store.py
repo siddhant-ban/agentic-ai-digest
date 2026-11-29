@@ -284,6 +284,20 @@ class FirestoreMemoryStore:
 
         return len(deduped)
 
+    async def delete_profile(self, profile_id: str) -> bool:
+        """Delete a RecipientProfile document by ID. Returns True if it existed."""
+        cleaned = profile_id.strip()
+        if not cleaned:
+            return False
+        doc_id = _validate_doc_id(cleaned, "recipient")
+        client = self._get_client()
+        doc_ref = client.collection(COLLECTION_RECIPIENTS).document(doc_id)
+        snap = await doc_ref.get()
+        if not snap.exists:
+            return False
+        await doc_ref.delete()
+        return True
+
     async def create_profile_with_capacity_check(
         self,
         profile: RecipientProfile,

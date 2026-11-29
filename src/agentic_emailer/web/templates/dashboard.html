@@ -1,0 +1,267 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — Agentic News Digest{% endblock %}
+
+{% block content %}
+<div class="flex-between mb-md">
+  <div>
+    <h1 class="m-0">Your Digest Dashboard</h1>
+    <p class="muted subtitle-tight">
+      Signed in as <strong>{{ user.email }}</strong>
+      {% if profile %}
+        &middot; Profile ID <code>{{ profile.id }}</code>
+      {% endif %}
+    </p>
+  </div>
+  <div>
+    {% if profile and profile.enabled and not profile.unsubscribed_at %}
+      <span class="badge badge-success">Active Subscriber</span>
+    {% elif profile %}
+      <span class="badge badge-warn">Paused / Unsubscribed</span>
+    {% else %}
+      <span class="badge badge-accent">New Profile Setup</span>
+    {% endif %}
+    <span class="badge">{{ active_count }} / {{ max_active_profiles }} Active Spots</span>
+  </div>
+</div>
+
+{% if needs_slot and is_full %}
+  <div class="alert alert-warn">
+    <strong>Subscriber cap reached ({{ active_count }}/{{ max_active_profiles }}).</strong>
+    Enter a VIP invite code in the form below to activate immediately, or join the waitlist.
+    {% if waitlist_entry %}
+      <div class="mt-xs">
+        Waitlist status for <strong>{{ waitlist_entry.email_address }}</strong>:
+        <span class="badge badge-accent">{{ waitlist_entry.status }}</span>
+      </div>
+    {% else %}
+      <form class="inline-form ml-sm" method="post" action="/waitlist">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-sm">Join Waitlist</button>
+      </form>
+    {% endif %}
+  </div>
+{% endif %}
+
+{% if profile %}
+<div class="stats-row">
+  <div class="stat-card">
+    <div class="stat-label">Resolved Topics</div>
+    <div class="stat-value">{{ resolved_topics_count }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Resolved RSS Feeds</div>
+    <div class="stat-value">{{ resolved_feeds_count }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Cadence</div>
+    <div class="stat-value stat-value-md">{{ profile.cadence.replace("_", " ").title() }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Last Digest Sent</div>
+    <div class="stat-value stat-value-sm">{{ format_utc(profile.last_digest_sent_at) }}</div>
+  </div>
+</div>
+
+<section class="card">
+  <div class="flex-between">
+    <div>
+      <h2>Send Welcome Digest Now</h2>
+      <p class="muted m-0">
+        Trigger an immediate on-demand briefing using your saved topics and feeds
+        (1 per {{ welcome_cooldown_hours }} hours).
+      </p>
+    </div>
+    <form method="post" action="/profile/welcome">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if not profile.enabled or profile.unsubscribed_at %}
+        <button type="submit" class="btn" disabled>Activate Profile First</button>
+      {% elif not can_welcome %}
+        <button type="submit" class="btn" disabled>Cooldown (~{{ welcome_wait_mins }}m left)</button>
+      {% else %}
+        <button type="submit" class="btn">Send Welcome Digest Now</button>
+      {% endif %}
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Profile &amp; Curated Starter Topics</h2>
+  <p class="muted">
+    Select up to {{ max_starter_topics }} starter topics and configure your delivery schedule.
+  </p>
+
+  <form class="form-stack" method="post" action="/profile">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="form-row">
+      <div class="field">
+        <label for="display_name">Display Name</label>
+        <input id="display_name" name="display_name" type="text" maxlength="80"
+               value="{{ profile.display_name if profile else user.display_name }}">
+      </div>
+      <div class="field">
+        <label for="subject_prefix">Email Subject Prefix</label>
+        <input id="subject_prefix" name="subject_prefix" type="text" maxlength="40"
+               value="{{ profile.subject_prefix if profile else '[Daily Digest]' }}">
+      </div>
+    </div>
+
+    <div class="form-row">
+      <div class="field">
+        <label for="cadence">Delivery Cadence</label>
+        {% set cur_cadence = profile.cadence if profile else 'daily' %}
+        <select id="cadence" name="cadence">
+          <option value="daily" {% if cur_cadence == 'daily' %}selected{% endif %}>Daily (36h lookback)</option>
+          <option value="every_2_days" {% if cur_cadence == 'every_2_days' %}selected{% endif %}>Every 2 Days (60h lookback)</option>
+          <option value="weekly" {% if cur_cadence == 'weekly' %}selected{% endif %}>Weekly (180h lookback)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="max_highlights">Max Highlights per Digest (1–20)</label>
+        <input id="max_highlights" name="max_highlights" type="number" min="1" max="20"
+               value="{{ profile.max_highlights if profile else 8 }}">
+      </div>
+    </div>
+
+    {% if needs_slot %}
+      <div class="field">
+        <label for="invite_code">VIP Invite Code (optional — bypasses subscriber cap)</label>
+        <input id="invite_code" name="invite_code" type="text" maxlength="64" placeholder="VIP-XXXXXXXX">
+      </div>
+    {% endif %}
+
+    <div>
+      <label class="checkbox-inline">
+        <input type="checkbox" name="enabled" value="1"
+               {% if not profile or (profile.enabled and not profile.unsubscribed_at) %}checked{% endif %}>
+        Enable scheduled email delivery
+      </label>
+    </div>
+
+    <div>
+      <h3>Curated Starter Topics</h3>
+      {% for category, topics in grouped_topics.items() %}
+        <div class="topic-category">
+          <h4>{{ category }}</h4>
+          <div class="topic-grid">
+            {% for topic in topics %}
+              <label class="topic-option">
+                <input type="checkbox" name="starter_topic_ids" value="{{ topic.id }}"
+                       {% if topic.id in selected_starter_ids %}checked{% endif %}>
+                <div>
+                  <div class="topic-title">{{ topic.name }}</div>
+                  <div class="topic-desc">{{ topic.description }}</div>
+                </div>
+              </label>
+            {% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+
+    <div>
+      <button type="submit" class="btn">
+        {% if profile %}Save Profile Changes{% else %}Create &amp; Activate Profile{% endif %}
+      </button>
+    </div>
+  </form>
+</section>
+
+<div class="grid-2">
+  <section class="card">
+    <h2>Custom Topics ({{ profile.custom_topics|length if profile else 0 }}/{{ max_custom_topics }})</h2>
+    <p class="muted">
+      Add niche beats (2–80 chars). Each custom topic is checked by Gemini moderation before saving.
+    </p>
+
+    {% if profile and profile.custom_topics %}
+      <div class="chip-list">
+        {% for topic in profile.custom_topics %}
+          <span class="chip">
+            <span>{{ topic }}</span>
+            <form class="inline-form" method="post" action="/profile/custom-topics/remove">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="topic" value="{{ topic }}">
+              <button type="submit" class="chip-remove" title="Remove topic">&times;</button>
+            </form>
+          </span>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    <form class="form-stack" method="post" action="/profile/custom-topics">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="custom-topic-input">New Custom Topic</label>
+        <input id="custom-topic-input" name="topic" type="text" required minlength="2" maxlength="80"
+               placeholder="e.g. Rust async runtimes, nuclear fusion startups">
+      </div>
+      <div>
+        <button type="submit" class="btn btn-secondary" {% if not profile %}disabled{% endif %}>
+          Validate &amp; Add Topic
+        </button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Custom RSS Feeds ({{ profile.custom_feeds|length if profile else 0 }}/{{ max_custom_feeds }})</h2>
+    <p class="muted">
+      Add public RSS or Atom URLs. Each feed is live-probed with SSRF protection before saving.
+    </p>
+
+    {% if profile and profile.custom_feeds %}
+      <div class="chip-list">
+        {% for feed in profile.custom_feeds %}
+          <span class="chip">
+            <span><strong>{{ feed.name }}</strong></span>
+            <form class="inline-form" method="post" action="/profile/custom-feeds/remove">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="feed_url" value="{{ feed.url }}">
+              <button type="submit" class="chip-remove" title="Remove feed">&times;</button>
+            </form>
+          </span>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    <form class="form-stack" method="post" action="/profile/custom-feeds">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="feed-url-input">Feed URL (https://...)</label>
+        <input id="feed-url-input" name="feed_url" type="url" required placeholder="https://blog.rust-lang.org/feed.xml">
+      </div>
+      <div class="field">
+        <label for="feed-name-input">Feed Name (optional — auto-detected from XML)</label>
+        <input id="feed-name-input" name="feed_name" type="text" maxlength="60" placeholder="Rust Blog">
+      </div>
+      <div>
+        <button type="submit" class="btn btn-secondary" {% if not profile %}disabled{% endif %}>
+          Probe &amp; Add RSS Feed
+        </button>
+      </div>
+    </form>
+  </section>
+</div>
+
+{% if profile %}
+<section class="card">
+  <div class="flex-between">
+    <div>
+      <h2>Account &amp; Privacy</h2>
+      <p class="muted m-0">
+        Permanently remove your subscriber profile from the digest store.
+        {% if dev_unsubscribe_url %}
+          &middot; <a href="{{ dev_unsubscribe_url }}">Preview One-Click Unsubscribe Link</a>
+        {% endif %}
+      </p>
+    </div>
+    <form method="post" action="/profile/delete">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-danger btn-sm">Delete My Profile</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

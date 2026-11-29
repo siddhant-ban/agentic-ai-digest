@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Unsubscribe — Agentic News Digest{% endblock %}
+
+{% block content %}
+<section class="card card-narrow">
+  {% if not valid %}
+    <h2>Invalid or Expired Unsubscribe Link</h2>
+    <p class="muted">
+      This unsubscribe link is invalid or has expired. You can always manage or pause your
+      subscription directly from your dashboard.
+    </p>
+    <a class="btn" href="/">Go to Portal Home</a>
+  {% elif unsubscribed_now %}
+    <h2>You're Unsubscribed</h2>
+    <p class="muted">
+      Digest emails to <strong>{{ email_address }}</strong> have been stopped immediately.
+      You can re-enable delivery anytime by signing back in.
+    </p>
+    <a class="btn btn-secondary" href="/">Return to Portal</a>
+  {% elif already_unsubscribed %}
+    <h2>Already Unsubscribed</h2>
+    <p class="muted">
+      Digest delivery for <strong>{{ email_address }}</strong> is already paused or unsubscribed.
+    </p>
+    <a class="btn btn-secondary" href="/">Return to Portal</a>
+  {% else %}
+    <h2>Unsubscribe from Agentic News Digest</h2>
+    <p class="muted">
+      Click below to stop future digest emails to <strong>{{ email_address }}</strong>.
+    </p>
+    <form method="post" action="/unsubscribe/{{ token }}">
+      <button type="submit" class="btn btn-danger">Confirm Unsubscribe</button>
+      <a class="btn btn-secondary" href="/dashboard">Manage Preferences Instead</a>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

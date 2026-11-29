@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Agentic News Digest{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  {% block head_extra %}{% endblock %}
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">AD</span>
+        <span>Agentic News Digest</span>
+        {% if local_dev_auth %}
+          <span class="badge badge-warn">LOCAL DEV AUTH</span>
+        {% endif %}
+      </a>
+      <nav class="nav-links">
+        <a class="nav-link" href="/">Home</a>
+        {% if user %}
+          <a class="nav-link" href="/dashboard">Dashboard</a>
+          {% if user.is_admin %}
+            <a class="nav-link" href="/admin">Admin</a>
+          {% endif %}
+          <span class="user-pill">{{ user.email }}</span>
+          <form class="inline-form" method="post" action="/auth/logout">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-secondary btn-sm">Sign Out</button>
+          </form>
+        {% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <main class="main-content">
+    <div class="container">
+      {% if msg %}
+        <div class="alert alert-success" role="status">{{ msg }}</div>
+      {% endif %}
+      {% if err %}
+        <div class="alert alert-error" role="alert">{{ err }}</div>
+      {% endif %}
+
+      {% block content %}{% endblock %}
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      Agentic News Digest &middot; Multi-agent research, semantic clustering, and 100% grounded citations.
+    </div>
+  </footer>
+</body>
+</html>

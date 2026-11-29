@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -102,6 +103,23 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("local", "firestore"),
         default=None,
         help="Override configured memory backend (`local` or `firestore`).",
+    )
+
+    web_parser = subparsers.add_parser(
+        "web",
+        help="Start the FastAPI self-service web portal.",
+    )
+    web_parser.add_argument(
+        "--host",
+        type=str,
+        default="0.0.0.0",
+        help="Bind host address (default: 0.0.0.0).",
+    )
+    web_parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("PORT", "8080")),
+        help="Bind port (default: $PORT or 8080).",
     )
     return parser
 
@@ -323,6 +341,21 @@ def main(argv: list[str] | None = None) -> int:
             return 130
         except Exception as exc:
             logger.exception("Failed to inspect runs: %s", exc)
+            return 1
+
+    if args.command == "web":
+        try:
+            import uvicorn
+
+            from agentic_emailer.web.app import create_app
+
+            app = create_app(settings=settings)
+            uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+            return 0
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            logger.exception("Web portal failed: %s", exc)
             return 1
 
     parser.print_help()

@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}Admin Console — Agentic News Digest{% endblock %}
+
+{% block content %}
+<div class="flex-between mb-md">
+  <div>
+    <h1 class="m-0">Admin Console</h1>
+    <p class="muted subtitle-tight">Manage subscribers, capacity, waitlist, VIP invite codes, and recent pipeline runs.</p>
+  </div>
+  <a class="btn btn-secondary btn-sm" href="/dashboard">Back to My Dashboard</a>
+</div>
+
+<div class="stats-row">
+  <div class="stat-card">
+    <div class="stat-label">Active / Cap</div>
+    <div class="stat-value">{{ active_count }} / {{ max_active_profiles }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Total Profiles</div>
+    <div class="stat-value">{{ profiles|length }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Waitlist Entries</div>
+    <div class="stat-value">{{ waitlist|length }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Invite Codes</div>
+    <div class="stat-value">{{ invites|length }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Recent Runs</div>
+    <div class="stat-value">{{ recent_runs|length }}</div>
+  </div>
+</div>
+
+<section class="card">
+  <h2>Subscriber Profiles ({{ profiles|length }})</h2>
+  {% if profiles %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Email / Name</th>
+            <th>Status</th>
+            <th>Cadence</th>
+            <th>Topics / Feeds</th>
+            <th>Last Sent</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in profiles %}
+            <tr>
+              <td>
+                <strong>{{ p.email_address }}</strong>
+                {% if p.display_name %}<div class="muted">{{ p.display_name }}</div>{% endif %}
+                {% if p.invited_by %}<span class="badge badge-accent">VIP: {{ p.invited_by }}</span>{% endif %}
+              </td>
+              <td>
+                {% if p.enabled and not p.unsubscribed_at %}
+                  <span class="badge badge-success">Active</span>
+                {% elif p.unsubscribed_at %}
+                  <span class="badge badge-danger">Unsubscribed</span>
+                {% else %}
+                  <span class="badge badge-warn">Paused</span>
+                {% endif %}
+              </td>
+              <td>{{ p.cadence }}</td>
+              <td>{{ p.starter_topic_ids|length + p.custom_topics|length + p.topics|length }} topics / {{ p.custom_feeds|length + p.rss_feeds|length }} custom feeds</td>
+              <td>{{ format_utc(p.last_digest_sent_at) }}</td>
+              <td class="actions-cell">
+                <form class="inline-form" method="post" action="/admin/profiles/{{ p.id }}/toggle">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="btn btn-secondary btn-sm">
+                    {% if p.enabled and not p.unsubscribed_at %}Pause{% else %}Enable{% endif %}
+                  </button>
+                </form>
+                <form class="inline-form" method="post" action="/admin/profiles/{{ p.id }}/delete">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No subscriber profiles yet.</p>
+  {% endif %}
+</section>
+
+<div class="grid-2">
+  <section class="card">
+    <h2>VIP Invite Codes</h2>
+    <form class="form-stack mb-sm" method="post" action="/admin/invites">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-row">
+        <div class="field">
+          <label for="invite-code">Code (blank = auto-generate)</label>
+          <input id="invite-code" name="code" type="text" maxlength="64" placeholder="VIP-FRIEND2026">
+        </div>
+        <div class="field">
+          <label for="invite-uses">Max Uses</label>
+          <input id="invite-uses" name="max_uses" type="number" min="1" max="1000" value="1">
+        </div>
+      </div>
+      <div class="field">
+        <label for="invite-note">Note (optional)</label>
+        <input id="invite-note" name="note" type="text" maxlength="120" placeholder="Early beta tester">
+      </div>
+      <div>
+        <button type="submit" class="btn btn-sm">Create Invite Code</button>
+      </div>
+    </form>
+
+    {% if invites %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Uses</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for inv in invites %}
+              <tr>
+                <td>
+                  <code>{{ inv.code }}</code>
+                  {% if inv.note %}<div class="muted">{{ inv.note }}</div>{% endif %}
+                </td>
+                <td>{{ inv.uses }} / {{ inv.max_uses }}</td>
+                <td>
+                  {% if inv.active %}
+                    <span class="badge badge-success">Active</span>
+                  {% else %}
+                    <span class="badge badge-warn">Inactive</span>
+                  {% endif %}
+                </td>
+                <td>
+                  <form class="inline-form" method="post" action="/admin/invites/{{ inv.code }}/toggle">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="btn btn-secondary btn-sm">
+                      {% if inv.active %}Disable{% else %}Activate{% endif %}
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="muted">No invite codes created yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Waitlist ({{ waitlist|length }})</h2>
+    {% if waitlist %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Applicant</th>
+              <th>Status</th>
+              <th>Update</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for entry in waitlist %}
+              <tr>
+                <td>
+                  <strong>{{ entry.email_address }}</strong>
+                  {% if entry.display_name %}<div class="muted">{{ entry.display_name }}</div>{% endif %}
+                  {% if entry.notes %}<div class="muted">{{ entry.notes }}</div>{% endif %}
+                </td>
+                <td><span class="badge badge-accent">{{ entry.status }}</span></td>
+                <td class="actions-cell">
+                  <form class="inline-form" method="post" action="/admin/waitlist/status">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="email_address" value="{{ entry.email_address }}">
+                    <input type="hidden" name="status" value="invited">
+                    <button type="submit" class="btn btn-secondary btn-sm">Mark Invited</button>
+                  </form>
+                  <form class="inline-form" method="post" action="/admin/waitlist/status">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="email_address" value="{{ entry.email_address }}">
+                    <input type="hidden" name="status" value="admitted">
+                    <button type="submit" class="btn btn-secondary btn-sm">Admitted</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="muted">Waitlist is empty.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2>Recent Pipeline Runs</h2>
+  {% if recent_runs %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Started (UTC)</th>
+            <th>Run ID</th>
+            <th>Recipients</th>
+            <th>Articles (Dedup)</th>
+            <th>Clusters</th>
+            <th>LLM Calls</th>
+            <th>Est. Cost</th>
+            <th>Grounding</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for run in recent_runs %}
+            <tr>
+              <td>{{ format_utc(run.started_at) }}</td>
+              <td><code>{{ run.run_id }}</code></td>
+              <td>{{ run.recipients_processed - run.recipients_failed }} ok / {{ run.recipients_failed }} fail</td>
+              <td>{{ run.articles_gathered }} ({{ run.articles_deduped_cross_day }})</td>
+              <td>{{ run.clusters_formed }}</td>
+              <td>{{ run.llm_calls }}</td>
+              <td>${{ "%.5f"|format(run.estimated_cost_usd) }}</td>
+              <td>{{ "%.1f"|format(run.deterministic_grounding_pass_rate * 100) }}%</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No recorded pipeline runs yet.</p>
+  {% endif %}
+</section>
+{% endblock %}
