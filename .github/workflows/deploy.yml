@@ -1,4 +1,4 @@
-name: Deploy to Cloud Run Job
+name: Deploy to Cloud Run
 
 on:
   push:
@@ -18,10 +18,11 @@ env:
   GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
   ARTIFACT_REGISTRY_REPO: agentic-emailer
   CLOUD_RUN_JOB_NAME: agentic-digest-job
+  CLOUD_RUN_SERVICE_NAME: agentic-emailer-web
 
 jobs:
   deploy:
-    name: Build, Push & Update Cloud Run Job (Keyless WIF)
+    name: Build, Push & Update Cloud Run Job & Web Service (Keyless WIF)
     runs-on: ubuntu-latest
 
     steps:
@@ -64,10 +65,14 @@ jobs:
           docker push "${IMAGE_BASE}:${GITHUB_SHA}"
           docker push "${IMAGE_BASE}:latest"
 
-      - name: Update Cloud Run Job image
+      - name: Update Cloud Run Job and Web Service images
         run: |
           IMAGE_URI="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REGISTRY_REPO}/agentic-emailer:${GITHUB_SHA}"
           gcloud run jobs update "${CLOUD_RUN_JOB_NAME}" \
+            --image "${IMAGE_URI}" \
+            --region "${GCP_REGION}" \
+            --project "${GCP_PROJECT_ID}"
+          gcloud run services update "${CLOUD_RUN_SERVICE_NAME}" \
             --image "${IMAGE_URI}" \
             --region "${GCP_REGION}" \
             --project "${GCP_PROJECT_ID}"
