@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import re
 import smtplib
 import ssl
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -14,9 +16,47 @@ from agentic_emailer.models import DeliveryReceipt, RecipientProfile
 
 logger = logging.getLogger(__name__)
 
+_VALID_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_RESERVED_HEADERS = frozenset(
+    {
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "subject",
+        "sender",
+        "reply-to",
+        "return-path",
+        "content-type",
+        "mime-version",
+        "content-transfer-encoding",
+    }
+)
+
 
 def _clean_header(value: str) -> str:
-    return " ".join(value.replace("\r", " ").replace("\n", " ").split())
+    no_ctl = "".join(" " if (ord(ch) < 32 or ord(ch) == 127) else ch for ch in value)
+    return " ".join(no_ctl.split())
+
+
+def sanitize_extra_headers(extra_headers: Mapping[str, str] | None) -> list[tuple[str, str]]:
+    """Validate and sanitize optional email headers (e.g., RFC 8058 List-Unsubscribe)."""
+    if not extra_headers:
+        return []
+    sanitized: list[tuple[str, str]] = []
+    for raw_name, raw_value in extra_headers.items():
+        name = _clean_header(str(raw_name))
+        if not name or not _VALID_HEADER_NAME_RE.match(name):
+            logger.warning("Ignoring invalid email header name: %r", raw_name)
+            continue
+        if name.lower() in _RESERVED_HEADERS:
+            logger.warning("Ignoring reserved email header override: %r", name)
+            continue
+        value = _clean_header(str(raw_value))
+        if not value:
+            continue
+        sanitized.append((name, value))
+    return sanitized
 
 
 class SmtpEmailSender:
@@ -49,6 +89,8 @@ class SmtpEmailSender:
         subject: str,
         plain_text: str,
         html_body: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> DeliveryReceipt:
         """Send an email to a recipient, retrying transient errors and never raising."""
         if not self.sender or not self.password:
@@ -65,6 +107,8 @@ class SmtpEmailSender:
         message["Subject"] = _clean_header(subject)
         message["From"] = self.sender
         message["To"] = _clean_header(recipient.email_address)
+        for header_name, header_val in sanitize_extra_headers(extra_headers):
+            message[header_name] = header_val
         message.attach(MIMEText(plain_text, "plain", "utf-8"))
         message.attach(MIMEText(html_body, "html", "utf-8"))
 

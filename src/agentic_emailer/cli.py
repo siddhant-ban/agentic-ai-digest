@@ -55,6 +55,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Filter run to a specific recipient profile ID or email address.",
     )
+    run_parser.add_argument(
+        "--welcome",
+        action="store_true",
+        help="Ignore delivery cadence checks for an immediate welcome digest run.",
+    )
 
     seed_parser = subparsers.add_parser(
         "seed-profiles",
@@ -110,6 +115,7 @@ async def _handle_run(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         gather_only=args.gather_only,
         recipient_filter=args.recipient,
+        ignore_cadence=args.welcome,
     )
 
     safe_print(

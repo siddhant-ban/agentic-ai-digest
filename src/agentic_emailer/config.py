@@ -89,6 +89,28 @@ class Settings(BaseSettings):
     email_password: str | None = None
     smtp_password_file: Path = Path("smtp_password.txt")
 
+    # Self-service web portal, OAuth, capacity & rate-limit settings
+    public_web_base_url: str = ""
+    web_signing_secret: str | None = None
+    web_signing_secret_file: Path = Path("web_signing_secret.txt")
+    google_oauth_client_id: str = ""
+    local_dev_auth: bool = False
+    admin_emails: str = ""
+    max_active_profiles: int = Field(default=25, ge=1, le=1000)
+    max_starter_topics_per_user: int = Field(default=10, ge=1, le=14)
+    max_custom_topics_per_user: int = Field(default=5, ge=0, le=20)
+    max_custom_feeds_per_user: int = Field(default=5, ge=0, le=20)
+    max_welcome_digests_per_day: int = Field(default=10, ge=0, le=100)
+    welcome_cooldown_hours: int = Field(default=24, ge=1, le=168)
+    moderation_model: str = "gemini-3.1-flash-lite"
+
+    # Multi-topic research batching & Cloud Run Job trigger settings
+    research_topics_per_batch: int = Field(default=6, ge=1, le=20)
+    research_max_searches_per_batch: int = Field(default=6, ge=1, le=20)
+    research_max_scrapes_per_batch: int = Field(default=6, ge=1, le=20)
+    cloud_run_job_name: str = "agentic-digest-job"
+    gcp_region: str = "us-central1"
+
     @model_validator(mode="after")
     def _validate_clustering_thresholds(self) -> Settings:
         if self.storyline_link_threshold > self.semantic_dedup_threshold:
@@ -115,6 +137,20 @@ class Settings(BaseSettings):
         if self.email_password and self.email_password.strip():
             return self.email_password.strip()
         return _read_secret_file(self.smtp_password_file, base_dir=base_dir)
+
+    def resolve_web_signing_secret(self, base_dir: Path | None = None) -> str | None:
+        """Return web HMAC signing secret from env/settings or local fallback file."""
+        if self.web_signing_secret and self.web_signing_secret.strip():
+            return self.web_signing_secret.strip()
+        return _read_secret_file(self.web_signing_secret_file, base_dir=base_dir)
+
+    def parsed_admin_emails(self) -> set[str]:
+        """Return normalized lowercase admin email addresses configured via ADMIN_EMAILS."""
+        return {
+            item.strip().lower()
+            for item in self.admin_emails.split(",")
+            if item.strip()
+        }
 
     def apply_genai_env(self, base_dir: Path | None = None) -> None:
         """Configure environment variables expected by google-adk and google-genai."""
