@@ -399,3 +399,43 @@ def test_delivery_headers_and_footer_links() -> None:
     assert "https://digest.example.com/unsubscribe/tok123" in plain
     assert "https://digest.example.com/dashboard" in html_out
     assert "javascript:" not in html_out
+
+
+def test_delete_profile_and_list_recent_runs(tmp_path: Path) -> None:
+    from agentic_emailer.models import RunMetrics
+
+    store = LocalJsonMemoryStore(tmp_path)
+
+    async def _exercise() -> None:
+        profile = RecipientProfile(id="u-del", email_address="del@example.com")
+        await store.upsert_profiles([profile])
+        assert await store.get_profile("u-del") is not None
+        assert await store.delete_profile("u-del") is True
+        assert await store.delete_profile("u-del") is False
+        assert await store.get_profile("u-del") is None
+
+        t0 = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+        t1 = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+        await store.save_run_metrics(RunMetrics(run_id="r-old", started_at=t0, finished_at=t0))
+        await store.save_run_metrics(RunMetrics(run_id="r-new", started_at=t1, finished_at=t1))
+        recent = await store.list_recent_runs(limit=2)
+        assert [r.run_id for r in recent] == ["r-new", "r-old"]
+        await store.aclose()
+
+    _run_sync(_exercise())
+
+
+def test_local_dev_auth_blocked_on_cloud_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_emailer.config import Settings
+    from agentic_emailer.web.auth import is_local_dev_auth_enabled, verify_google_gis_csrf
+
+    settings = Settings(local_dev_auth=True)
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    assert is_local_dev_auth_enabled(settings) is True
+
+    monkeypatch.setenv("K_SERVICE", "agentic-emailer-web")
+    assert is_local_dev_auth_enabled(settings) is False
+
+    assert verify_google_gis_csrf("tok123", "tok123") is True
+    assert verify_google_gis_csrf("tok123", "other") is False
+    assert verify_google_gis_csrf(None, "tok123") is False

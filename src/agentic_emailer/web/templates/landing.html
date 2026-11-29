@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}Agentic News Digest — Self-Service Portal{% endblock %}
+
+{% block head_extra %}
+  {% if google_oauth_client_id %}
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <div>
+    {% if is_full %}
+      <span class="badge badge-warn">Capacity Full ({{ active_count }} / {{ max_active_profiles }}) &middot; Waitlist Open</span>
+    {% else %}
+      <span class="badge badge-accent">{{ spots_remaining }} of {{ max_active_profiles }} spots open</span>
+    {% endif %}
+
+    <h1>Your personalized, zero-fluff AI news briefing.</h1>
+    <p class="lead">
+      Choose from curated beats, moderated custom topics, and your favorite RSS feeds.
+      Our multi-agent pipeline clusters coverage across outlets, links developing multi-day
+      stories, and verifies every single citation before it hits your inbox.
+    </p>
+    <ul class="feature-list">
+      <li>100% deterministic URL grounding — zero hallucinated links</li>
+      <li>Cross-day semantic deduplication so you never read the same story twice</li>
+      <li>Flexible daily, every-2-days, or weekly cadence with one-click unsubscribe</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    {% if user %}
+      <h2>Welcome back</h2>
+      <p class="muted">Signed in as <strong>{{ user.email }}</strong>.</p>
+      <a class="btn" href="/dashboard">Open Your Dashboard</a>
+      {% if user.is_admin %}
+        <a class="btn btn-secondary" href="/admin">Open Admin Console</a>
+      {% endif %}
+    {% else %}
+      <h2>Get Started</h2>
+      <p class="muted">
+        Sign in with Google to configure your topics, RSS feeds, and delivery schedule.
+      </p>
+
+      {% if google_oauth_client_id %}
+        <div id="g_id_onload"
+             data-client_id="{{ google_oauth_client_id }}"
+             data-login_uri="{{ login_uri }}"
+             data-ux_mode="redirect"
+             data-auto_prompt="false">
+        </div>
+        <div class="g_id_signin"
+             data-type="standard"
+             data-size="large"
+             data-theme="outline"
+             data-text="signin_with"
+             data-shape="rectangular"
+             data-logo_alignment="left">
+        </div>
+      {% elif not local_dev_auth %}
+        <div class="alert alert-warn">
+          Google Sign-In is not configured yet (set <code>GOOGLE_OAUTH_CLIENT_ID</code>).
+        </div>
+      {% endif %}
+
+      {% if local_dev_auth %}
+        <hr>
+        <h3>Local Dev Sign-In</h3>
+        <p class="help-text">
+          Active because <code>LOCAL_DEV_AUTH=true</code> (blocked automatically on Cloud Run).
+          Tip: sign in as <code>{{ local_dev_default_admin }}</code> for <code>/admin</code> access
+          when <code>ADMIN_EMAILS</code> is unset.
+        </p>
+        <form class="form-stack" method="post" action="/auth/dev-login">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="field">
+            <label for="dev-email">Email Address</label>
+            <input id="dev-email" name="email" type="email" required placeholder="you@example.com">
+          </div>
+          <div class="field">
+            <label for="dev-name">Display Name (optional)</label>
+            <input id="dev-name" name="display_name" type="text" placeholder="Alex Rivera">
+          </div>
+          <button type="submit" class="btn">Sign In Locally</button>
+        </form>
+      {% endif %}
+    {% endif %}
+  </div>
+</section>
+
+{% if is_full and not user %}
+<section class="card">
+  <h2>Join the Waitlist</h2>
+  <p class="muted">
+    All {{ max_active_profiles }} free subscriber spots are currently filled. Leave your email and
+    we will send you a VIP invite code when a spot opens up.
+  </p>
+  <form class="form-stack" method="post" action="/waitlist">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-row">
+      <div class="field">
+        <label for="wl-email">Email Address</label>
+        <input id="wl-email" name="email_address" type="email" required placeholder="you@example.com">
+      </div>
+      <div class="field">
+        <label for="wl-name">Name (optional)</label>
+        <input id="wl-name" name="display_name" type="text" placeholder="Your name">
+      </div>
+    </div>
+    <div class="field">
+      <label for="wl-notes">Topics you're most interested in (optional)</label>
+      <input id="wl-notes" name="notes" type="text" maxlength="200" placeholder="e.g. AI agents, semiconductors, macro">
+    </div>
+    <div>
+      <button type="submit" class="btn">Join Waitlist</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Curated Starter Topics</h2>
+  <p class="muted">
+    Pick any combination of curated beats — each comes pre-wired with high-signal RSS feeds and
+    targeted agentic search.
+  </p>
+
+  {% for category, topics in grouped_topics.items() %}
+    <div class="topic-category">
+      <h4>{{ category }}</h4>
+      <div class="topic-grid">
+        {% for topic in topics %}
+          <div class="topic-option">
+            <div>
+              <div class="topic-title">{{ topic.name }}</div>
+              <div class="topic-desc">{{ topic.description }}</div>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  {% endfor %}
+</section>
+{% endblock %}

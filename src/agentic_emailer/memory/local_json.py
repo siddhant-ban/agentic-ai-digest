@@ -242,6 +242,19 @@ class LocalJsonMemoryStore:
             self._write_mapping(self.profiles_path, raw_map)
             return True
 
+    async def delete_profile(self, profile_id: str) -> bool:
+        """Delete a RecipientProfile by ID. Returns True if a profile was deleted."""
+        cleaned = profile_id.strip()
+        if not cleaned:
+            return False
+        with self._lock:
+            raw_map = self._read_mapping(self.profiles_path)
+            if cleaned not in raw_map:
+                return False
+            del raw_map[cleaned]
+            self._write_mapping(self.profiles_path, raw_map)
+        return True
+
     async def get_seen_urls(self, since_days: int = 14) -> set[str]:
         """Return normalized canonical URLs seen within the trailing `since_days` window."""
         if since_days < 0:
