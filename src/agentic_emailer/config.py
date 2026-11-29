@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -48,7 +48,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GCP_PROJECT_ID", "GOOGLE_CLOUD_PROJECT", "gcp_project_id"),
     )
     gcp_location: str = Field(
-        default="us-central1",
+        default="global",
         validation_alias=AliasChoices("GCP_LOCATION", "GOOGLE_CLOUD_LOCATION", "gcp_location"),
     )
     gemini_api_key: str | None = Field(
@@ -110,6 +110,23 @@ class Settings(BaseSettings):
     research_max_scrapes_per_batch: int = Field(default=6, ge=1, le=20)
     cloud_run_job_name: str = "agentic-digest-job"
     gcp_region: str = "us-central1"
+
+    # Observability & structured logging settings
+    otel_cloud_trace_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("OTEL_CLOUD_TRACE_ENABLED", "otel_cloud_trace_enabled"),
+    )
+    log_format: Literal["text", "json"] = Field(
+        default="text",
+        validation_alias=AliasChoices("LOG_FORMAT", "log_format"),
+    )
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _normalize_log_format(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
     @model_validator(mode="after")
     def _validate_clustering_thresholds(self) -> Settings:

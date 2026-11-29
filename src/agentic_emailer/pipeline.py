@@ -15,6 +15,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+
 from agentic_emailer.agents.critic_agent import run_critic
 from agentic_emailer.agents.research_agent import run_research_stage
 from agentic_emailer.agents.synthesis_agent import run_synthesis
@@ -55,6 +58,13 @@ from agentic_emailer.models import (
     RunMetrics,
     StoryCluster,
     VerificationResult,
+)
+from agentic_emailer.observability import (
+    TelemetryHandle,
+    get_current_trace_id,
+    get_tracer,
+    init_telemetry,
+    log_context,
 )
 from agentic_emailer.topics import (
     is_profile_due,
@@ -516,8 +526,11 @@ async def run_editorial_loop(
     seen_urls: set[str],
     settings: Settings,
     budget: RunBudgetTracker,
+    *,
+    enable_critic: bool = True,
 ) -> EditorialResult:
     """Execute the bounded Synthesis -> Deterministic Verifier -> Critic editorial loop."""
+    tracer = get_tracer()
     allowed_articles = [article for cluster in clusters for article in cluster.articles]
     normalized_seen = normalize_seen_urls(seen_urls)
     unseen_articles = [
@@ -532,13 +545,18 @@ async def run_editorial_loop(
         empty_draft = build_fallback_draft(
             [], profile.topics, max_highlights=profile.max_highlights
         )
-        verification = verify_digest_draft(
-            empty_draft,
-            [],
-            seen_urls,
-            profile.topics,
-            max_highlights=profile.max_highlights,
-        )
+        with tracer.start_as_current_span("verifier.deterministic") as ver_span:
+            ver_span.set_attribute("recipient_id", profile.id)
+            ver_span.set_attribute("attempt", 0)
+            verification = verify_digest_draft(
+                empty_draft,
+                [],
+                seen_urls,
+                profile.topics,
+                max_highlights=profile.max_highlights,
+            )
+            ver_span.set_attribute("passed", verification.passed)
+            ver_span.set_attribute("error_count", len(verification.errors))
         return EditorialResult(
             draft=empty_draft,
             revisions=0,
@@ -547,7 +565,7 @@ async def run_editorial_loop(
             used_fallback=True,
         )
 
-    max_revisions = settings.max_critic_revisions
+    max_revisions = settings.max_critic_revisions if enable_critic else 0
     revision_feedback: str | None = None
     best_verified_draft: DigestDraft | None = None
     best_verified_verdict: CriticVerdict | None = None
@@ -567,15 +585,20 @@ async def run_editorial_loop(
             revisions_used = attempt
 
         try:
-            draft, _ = await run_synthesis(
-                clusters,
-                profile.topics,
-                settings,
-                budget,
-                max_highlights=profile.max_highlights,
-                seen_urls=seen_urls,
-                revision_feedback=revision_feedback,
-            )
+            with tracer.start_as_current_span("agent.synthesis") as syn_span:
+                syn_span.set_attribute("recipient_id", profile.id)
+                syn_span.set_attribute("attempt", attempt + 1)
+                syn_span.set_attribute("model", settings.synthesis_model)
+                draft, _ = await run_synthesis(
+                    clusters,
+                    profile.topics,
+                    settings,
+                    budget,
+                    max_highlights=profile.max_highlights,
+                    seen_urls=seen_urls,
+                    revision_feedback=revision_feedback,
+                )
+                syn_span.set_attribute("highlight_count", len(draft.highlights))
             last_draft = draft
         except BudgetExceededError as exc:
             logger.warning("Synthesis hit budget limit for %s: %s", profile.id, exc)
@@ -587,13 +610,19 @@ async def run_editorial_loop(
             revision_feedback = f"Previous synthesis failed with error: {exc}"
             continue
 
-        verification = verify_digest_draft(
-            draft,
-            allowed_articles,
-            seen_urls,
-            profile.topics,
-            max_highlights=profile.max_highlights,
-        )
+        with tracer.start_as_current_span("verifier.deterministic") as ver_span:
+            ver_span.set_attribute("recipient_id", profile.id)
+            ver_span.set_attribute("attempt", attempt + 1)
+            verification = verify_digest_draft(
+                draft,
+                allowed_articles,
+                seen_urls,
+                profile.topics,
+                max_highlights=profile.max_highlights,
+            )
+            ver_span.set_attribute("passed", verification.passed)
+            ver_span.set_attribute("error_count", len(verification.errors))
+
         if not verification.passed:
             logger.info(
                 "Deterministic verifier rejected draft (attempt %d) for %s: %s",
@@ -608,6 +637,11 @@ async def run_editorial_loop(
             )
             continue
 
+        if not enable_critic:
+            best_verified_draft = draft
+            best_verified_verdict = None
+            break
+
         # Short-circuit Critic when budget is exhausted after deterministic check passes
         if not budget.can_call_llm():
             best_verified_draft = draft
@@ -619,9 +653,16 @@ async def run_editorial_loop(
             break
 
         try:
-            verdict, _ = await run_critic(
-                draft, clusters, profile.topics, settings, budget
-            )
+            with tracer.start_as_current_span("agent.critic") as crit_span:
+                crit_span.set_attribute("recipient_id", profile.id)
+                crit_span.set_attribute("attempt", attempt + 1)
+                crit_span.set_attribute("model", settings.critic_model)
+                verdict, _ = await run_critic(
+                    draft, clusters, profile.topics, settings, budget
+                )
+                crit_span.set_attribute("approved", verdict.approved)
+                crit_span.set_attribute("faithfulness_score", verdict.faithfulness_score)
+                crit_span.set_attribute("relevance_score", verdict.relevance_score)
             last_verdict = verdict
         except BudgetExceededError as exc:
             best_verified_draft = draft
@@ -1073,449 +1114,538 @@ async def run_digest_pipeline(
     store = memory_store if memory_store is not None else create_memory_store(effective_settings)
     owns_store = memory_store is None
 
+    owned_telemetry: TelemetryHandle | None = None
+    if not isinstance(trace.get_tracer_provider(), TracerProvider):
+        owned_telemetry = init_telemetry(effective_settings)
+
+    tracer = get_tracer()
+
     try:
-        # Stage 1: Load active recipient profiles and cross-day memory upfront
-        loaded_from_store = False
-        if profiles is not None:
-            candidate_profiles = _filter_profiles_by_recipient(profiles, recipient_filter)
-        else:
-            store_profiles = await store.load_active_profiles()
-            if store_profiles:
-                loaded_from_store = True
-                candidate_profiles = _filter_profiles_by_recipient(
-                    store_profiles, recipient_filter
-                )
-                logger.info(
-                    "Stage 1: Loaded %d active profile(s) from %s",
-                    len(candidate_profiles),
-                    type(store).__name__,
-                )
+        with (
+            log_context(run_id=run_id),
+            tracer.start_as_current_span("digest.run") as root_span,
+        ):
+            root_span.set_attribute("run_id", run_id)
+            root_span.set_attribute("dry_run", dry_run)
+            root_span.set_attribute("gather_only", gather_only)
+            root_span.set_attribute("ignore_cadence", ignore_cadence)
+            current_trace_id = get_current_trace_id()
+
+            # Stage 1: Load active recipient profiles and cross-day memory upfront
+            loaded_from_store = False
+            if profiles is not None:
+                candidate_profiles = _filter_profiles_by_recipient(profiles, recipient_filter)
             else:
-                candidate_profiles = discover_recipient_profiles(
-                    config_path, global_config, recipient_filter
-                )
+                store_profiles = await store.load_active_profiles()
+                if store_profiles:
+                    loaded_from_store = True
+                    candidate_profiles = _filter_profiles_by_recipient(
+                        store_profiles, recipient_filter
+                    )
+                    logger.info(
+                        "Stage 1: Loaded %d active profile(s) from %s",
+                        len(candidate_profiles),
+                        type(store).__name__,
+                    )
+                else:
+                    candidate_profiles = discover_recipient_profiles(
+                        config_path, global_config, recipient_filter
+                    )
+                    logger.info(
+                        "Stage 1: Memory store has 0 active profiles; loaded %d from local config",
+                        len(candidate_profiles),
+                    )
+
+            active_profiles = [
+                profile
+                for profile in candidate_profiles
+                if is_profile_due(profile, now=started_at, ignore_cadence=ignore_cadence)
+            ]
+            skipped_cadence = len(candidate_profiles) - len(active_profiles)
+            if skipped_cadence:
                 logger.info(
-                    "Stage 1: Memory store has 0 active profiles; loaded %d from local config",
-                    len(candidate_profiles),
+                    "Stage 1: Skipped %d profile(s) not due under cadence/subscription status",
+                    skipped_cadence,
                 )
 
-        active_profiles = [
-            profile
-            for profile in candidate_profiles
-            if is_profile_due(profile, now=started_at, ignore_cadence=ignore_cadence)
-        ]
-        skipped_cadence = len(candidate_profiles) - len(active_profiles)
-        if skipped_cadence:
-            logger.info(
-                "Stage 1: Skipped %d profile(s) not due under cadence/subscription status",
-                skipped_cadence,
+            root_span.set_attribute("recipient_count", len(active_profiles))
+
+            budget = RunBudgetTracker(
+                max_llm_calls=effective_settings.max_llm_calls_per_run,
+                max_total_tokens=effective_settings.max_total_tokens_per_run,
+                max_scrapes=effective_settings.max_article_scrapes_per_run,
+                max_searches=effective_settings.max_search_calls_per_run,
             )
 
-        budget = RunBudgetTracker(
-            max_llm_calls=effective_settings.max_llm_calls_per_run,
-            max_total_tokens=effective_settings.max_total_tokens_per_run,
-            max_scrapes=effective_settings.max_article_scrapes_per_run,
-            max_searches=effective_settings.max_search_calls_per_run,
-        )
+            if not active_profiles:
+                logger.warning("No due active recipient profiles found to process.")
+                metrics = RunMetrics(
+                    run_id=run_id,
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    trace_id=current_trace_id,
+                )
+                return [], metrics
 
-        if not active_profiles:
-            logger.warning("No due active recipient profiles found to process.")
+            seen_urls_by_recipient = await store.get_seen_urls_by_recipient(
+                [p.id for p in active_profiles],
+                since_days=effective_settings.seen_url_window_days,
+            )
+            prior_clusters: list[PriorClusterRecord] = await store.get_recent_clusters(
+                since_days=effective_settings.storyline_window_days
+            )
+            caller_seen_urls = normalize_seen_urls(seen_urls or set())
+            effective_seen_by_recipient: dict[str, set[str]] = {
+                profile.id: normalize_seen_urls(
+                    seen_urls_by_recipient.get(profile.id, set()) | caller_seen_urls
+                )
+                for profile in active_profiles
+            }
+            globally_seen_urls = (
+                set.intersection(*effective_seen_by_recipient.values())
+                if effective_seen_by_recipient
+                else set()
+            )
+            logger.info(
+                "Stage 1 memory loaded: %d globally-seen URL(s) (%dd), %d prior cluster(s) (%dd)",
+                len(globally_seen_urls),
+                effective_settings.seen_url_window_days,
+                len(prior_clusters),
+                effective_settings.storyline_window_days,
+            )
+
+            # Stage 2: Resolve & pool unique RSS feeds and target topics across due recipients
+            resolved_by_profile: dict[str, tuple[list[str], list[RssFeedConfig]]] = {}
+            pooled_feeds: list[RssFeedConfig] = []
+            feed_url_to_source: dict[str, str] = {}
+            pooled_topics: list[str] = []
+            seen_topics_lower: set[str] = set()
+
+            for profile in active_profiles:
+                prof_topics, prof_feeds = resolve_profile_topics_and_feeds(profile)
+                resolved_by_profile[profile.id] = (prof_topics, prof_feeds)
+                for topic in prof_topics:
+                    key = topic.strip().lower()
+                    if key and key not in seen_topics_lower:
+                        seen_topics_lower.add(key)
+                        pooled_topics.append(topic.strip())
+                for feed in prof_feeds:
+                    norm_feed_url = normalize_url(feed.url)
+                    if norm_feed_url not in feed_url_to_source:
+                        feed_url_to_source[norm_feed_url] = feed.name
+                        pooled_feeds.append(feed)
+
+            max_lookback = max((_effective_lookback_hours(p) for p in active_profiles), default=36)
+            max_per_feed = int(global_config.get("max_articles_per_source") or 15)
+
+            with tracer.start_as_current_span("ingestion.rss") as rss_span:
+                rss_span.set_attribute("feed_count", len(pooled_feeds))
+                rss_span.set_attribute("lookback_hours", max_lookback)
+                logger.info(
+                    "Stage 2: Fetching %d unique RSS feed(s) for %d due recipient(s)",
+                    len(pooled_feeds),
+                    len(active_profiles),
+                )
+                rss_articles = await fetch_rss_feeds(
+                    pooled_feeds,
+                    lookback_hours=max_lookback,
+                    max_per_feed=max_per_feed,
+                )
+                rss_span.set_attribute("articles_gathered", len(rss_articles))
+                logger.info(
+                    "Stage 2 complete: %d unique RSS article(s) gathered", len(rss_articles)
+                )
+
+            # Stage 3: Adaptive ADK ResearchAgent (batched across topics; skipped on --gather-only)
+            if gather_only:
+                all_articles = rss_articles
+            else:
+                with tracer.start_as_current_span("agent.research") as research_span:
+                    research_span.set_attribute("topic_count", len(pooled_topics))
+                    research_span.set_attribute("model", effective_settings.research_model)
+                    logger.info(
+                        "Stage 3: Running ADK ResearchAgent across %d topic(s)", len(pooled_topics)
+                    )
+                    all_articles = await _run_batched_research(
+                        rss_articles,
+                        pooled_topics,
+                        max_lookback,
+                        effective_settings,
+                        budget,
+                        globally_seen_urls=globally_seen_urls,
+                    )
+                    research_span.set_attribute("articles_total", len(all_articles))
+                    research_span.set_attribute("scrapes_performed", budget.scrape_calls)
+                    research_span.set_attribute("search_calls", budget.search_calls)
+
+            # Stage 4: Pre-filter globally-seen URLs, coalesce same-day duplicates, and embed once
+            with tracer.start_as_current_span("memory.embed_and_cluster") as cluster_span:
+                unseen_candidates, exact_seen_deduped = _filter_unseen_articles(
+                    all_articles, globally_seen_urls
+                )
+                grouped_unseen: dict[str, list[RawArticle]] = {}
+                for article in unseen_candidates:
+                    canon = normalize_url(article.canonical_url or article.url)
+                    grouped_unseen.setdefault(canon, []).append(article)
+
+                coalesced_candidates: list[RawArticle] = []
+                for copies in grouped_unseen.values():
+                    if len(copies) == 1:
+                        coalesced_candidates.append(copies[0])
+                        continue
+                    copies.sort(
+                        key=lambda a: (
+                            0 if a.full_text else 1,
+                            -_article_sort_timestamp(a),
+                            a.article_id,
+                        )
+                    )
+                    winner = copies[0]
+                    merged_hints: list[str] = []
+                    seen_hints: set[str] = set()
+                    for copy_art in copies:
+                        for hint in copy_art.topic_hints:
+                            cleaned = hint.strip()
+                            key = cleaned.lower()
+                            if cleaned and key not in seen_hints:
+                                seen_hints.add(key)
+                                merged_hints.append(cleaned)
+                    if merged_hints != winner.topic_hints:
+                        winner = winner.model_copy(update={"topic_hints": merged_hints})
+                    coalesced_candidates.append(winner)
+
+                coalesced_candidates.sort(
+                    key=lambda a: (-_article_sort_timestamp(a), a.article_id, a.canonical_url)
+                )
+
+                candidate_embeddings: list[list[float]] | None = None
+                if not gather_only and coalesced_candidates:
+                    try:
+                        embed_inputs = [
+                            build_article_embedding_text(article)
+                            for article in coalesced_candidates
+                        ]
+                        candidate_embeddings = await embed_texts(
+                            embed_inputs, effective_settings, budget
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Stage 4 embeddings failed (%s); falling back to singleton clusters",
+                            exc,
+                        )
+                        candidate_embeddings = None
+
+                cluster_span.set_attribute("candidate_count", len(coalesced_candidates))
+                cluster_span.set_attribute(
+                    "embeddings_computed", candidate_embeddings is not None
+                )
+
+            # Prepare EmailSender lazily only when real delivery is required
+            sender_instance: EmailSender | None = email_sender
+            if sender_instance is None and not dry_run and not gather_only:
+                smtp_password = effective_settings.resolve_email_password(base_dir=base_dir) or ""
+                sender_instance = SmtpEmailSender(
+                    host=effective_settings.smtp_host,
+                    port=effective_settings.smtp_port,
+                    sender=effective_settings.smtp_sender,
+                    password=smtp_password,
+                )
+
+            # Stage 5: Per-recipient isolated clustering, editorial loop & delivery
+            results: list[tuple[RecipientProfile, DigestDraft, DeliveryReceipt]] = []
+            clusters_to_save: dict[str, StoryCluster] = {}
+            cluster_recipients: dict[str, list[str]] = {}
+            updated_profiles: list[RecipientProfile] = []
+            all_cluster_ids_formed: set[str] = set()
+            developing_cluster_ids: set[str] = set()
+            per_recipient_deduped_total = 0
+            recipients_failed = 0
+            total_revisions = 0
+            grounding_passes = 0
+
+            for profile in active_profiles:
+                with log_context(recipient_id=profile.id):
+                    try:
+                        prof_topics, prof_feeds = resolved_by_profile[profile.id]
+                        effective_profile = profile.model_copy(
+                            update={
+                                "topics": prof_topics,
+                                "rss_feeds": prof_feeds,
+                                "lookback_hours": _effective_lookback_hours(profile),
+                            }
+                        )
+                        recipient_seen = effective_seen_by_recipient[profile.id]
+                        recipient_priors = [
+                            pc for pc in prior_clusters if profile.id in pc.recipient_ids_sent
+                        ]
+
+                        if candidate_embeddings is not None and coalesced_candidates:
+                            recipient_all_clusters, recipient_deduped = cluster_and_link_stories(
+                                coalesced_candidates,
+                                candidate_embeddings,
+                                recipient_seen,
+                                recipient_priors,
+                                merge_threshold=effective_settings.cluster_merge_threshold,
+                                storyline_threshold=effective_settings.storyline_link_threshold,
+                                semantic_dedup_threshold=effective_settings.semantic_dedup_threshold,
+                            )
+                        else:
+                            unseen_for_recipient, recipient_deduped = _filter_unseen_articles(
+                                coalesced_candidates, recipient_seen
+                            )
+                            recipient_all_clusters = build_singleton_clusters(unseen_for_recipient)
+
+                        per_recipient_deduped_total += recipient_deduped
+                        for cluster in recipient_all_clusters:
+                            all_cluster_ids_formed.add(cluster.cluster_id)
+                            if cluster.is_developing_story:
+                                developing_cluster_ids.add(cluster.cluster_id)
+
+                        recipient_clusters_by_id = {
+                            cluster.cluster_id: cluster for cluster in recipient_all_clusters
+                        }
+                        recipient_clusters = filter_clusters_for_recipient(
+                            recipient_all_clusters,
+                            effective_profile,
+                            feed_url_to_source=feed_url_to_source,
+                        )
+                        recipient_articles = [a for c in recipient_clusters for a in c.articles]
+
+                        if gather_only:
+                            header = f"=== Recipient: {profile.email_address} ({profile.id}) ==="
+                            safe_print(
+                                f"{header}\n{_format_articles_for_console(recipient_articles)}"
+                            )
+                            draft = build_fallback_draft(
+                                recipient_articles,
+                                effective_profile.topics,
+                                max_highlights=effective_profile.max_highlights,
+                            )
+                            receipt = DeliveryReceipt(
+                                recipient_id=profile.id,
+                                recipient_email=profile.email_address,
+                                status="dry_run",
+                                provider="gather_only",
+                            )
+                            results.append((profile, draft, receipt))
+                            grounding_passes += 1
+                            continue
+
+                        with tracer.start_as_current_span(
+                            "recipient.editorial_loop"
+                        ) as editorial_span:
+                            editorial_span.set_attribute("recipient_id", profile.id)
+                            editorial_span.set_attribute(
+                                "candidate_clusters", len(recipient_clusters)
+                            )
+                            editorial = await run_editorial_loop(
+                                effective_profile,
+                                recipient_clusters,
+                                recipient_seen,
+                                effective_settings,
+                                budget,
+                            )
+                            editorial_span.set_attribute("revision_count", editorial.revisions)
+                            editorial_span.set_attribute(
+                                "grounding_passed", editorial.verification.passed
+                            )
+                            editorial_span.set_attribute("used_fallback", editorial.used_fallback)
+
+                        total_revisions += editorial.revisions
+                        if editorial.verification.passed:
+                            grounding_passes += 1
+
+                        manage_url, unsubscribe_url, extra_headers = (
+                            _build_footer_links_and_headers(
+                                profile, effective_settings, base_dir
+                            )
+                        )
+                        subject = render_subject(effective_profile, editorial.draft)
+                        plain_text = render_plain_text(
+                            editorial.draft,
+                            manage_url=manage_url,
+                            unsubscribe_url=unsubscribe_url,
+                        )
+                        html_body = render_html(
+                            editorial.draft,
+                            manage_url=manage_url,
+                            unsubscribe_url=unsubscribe_url,
+                        )
+
+                        with tracer.start_as_current_span("delivery.send") as delivery_span:
+                            delivery_span.set_attribute("recipient_id", profile.id)
+                            delivery_span.set_attribute("dry_run", dry_run)
+                            if dry_run:
+                                header = (
+                                    f"=== Recipient: {profile.email_address} ({profile.id}) ==="
+                                )
+                                safe_print(f"{header}\nSubject: {subject}\n\n{plain_text}")
+                                receipt = DeliveryReceipt(
+                                    recipient_id=profile.id,
+                                    recipient_email=profile.email_address,
+                                    status="dry_run",
+                                    provider="dry_run",
+                                )
+                            else:
+                                assert sender_instance is not None
+                                receipt = await asyncio.to_thread(
+                                    _send_email_compat,
+                                    sender_instance,
+                                    profile,
+                                    subject,
+                                    plain_text,
+                                    html_body,
+                                    extra_headers,
+                                )
+                                if receipt.status == "failed":
+                                    recipients_failed += 1
+                                elif receipt.status == "sent":
+                                    sent_articles, cluster_id_map, matched_clusters = (
+                                        _collect_sent_articles_and_clusters(
+                                            editorial.draft,
+                                            recipient_clusters,
+                                            recipient_clusters_by_id,
+                                        )
+                                    )
+                                    if sent_articles:
+                                        try:
+                                            await store.record_sent_articles(
+                                                sent_articles, profile.id, cluster_id_map
+                                            )
+                                        except Exception as exc:
+                                            logger.exception(
+                                                "Failed to record sent articles for %s: %s",
+                                                profile.id,
+                                                exc,
+                                            )
+                                    for cid, saved_cluster in matched_clusters.items():
+                                        if cid not in clusters_to_save:
+                                            clusters_to_save[cid] = saved_cluster
+                                        rec_list = cluster_recipients.setdefault(cid, [])
+                                        if profile.id not in rec_list:
+                                            rec_list.append(profile.id)
+
+                                    if loaded_from_store:
+                                        sent_now = datetime.now(UTC)
+                                        updated_profiles.append(
+                                            profile.model_copy(
+                                                update={
+                                                    "last_digest_sent_at": sent_now,
+                                                    "updated_at": sent_now,
+                                                }
+                                            )
+                                        )
+                            delivery_span.set_attribute("status", receipt.status)
+                            delivery_span.set_attribute("provider", receipt.provider)
+
+                        results.append((profile, editorial.draft, receipt))
+                    except Exception as exc:
+                        recipients_failed += 1
+                        logger.exception(
+                            "Recipient %s (%s) failed: %s",
+                            profile.id,
+                            profile.email_address,
+                            exc,
+                        )
+                        failed_draft = build_fallback_draft([], profile.topics)
+                        failed_receipt = DeliveryReceipt(
+                            recipient_id=profile.id,
+                            recipient_email=profile.email_address,
+                            status="failed",
+                            provider="pipeline_error",
+                            error=str(exc),
+                        )
+                        results.append((profile, failed_draft, failed_receipt))
+
+            processed = len(active_profiles)
+            articles_deduped_cross_day = exact_seen_deduped + per_recipient_deduped_total
+            clusters_formed = len(all_cluster_ids_formed)
+            developing_stories_linked = len(developing_cluster_ids)
+            logger.info(
+                "Stage 4/5 clustering summary: %d candidate(s) -> %d unique cluster(s), "
+                "%d cross-day deduped, %d developing story link(s)",
+                len(coalesced_candidates),
+                clusters_formed,
+                articles_deduped_cross_day,
+                developing_stories_linked,
+            )
+
             metrics = RunMetrics(
                 run_id=run_id,
                 started_at=started_at,
                 finished_at=datetime.now(UTC),
-            )
-            return [], metrics
-
-        seen_urls_by_recipient = await store.get_seen_urls_by_recipient(
-            [p.id for p in active_profiles],
-            since_days=effective_settings.seen_url_window_days,
-        )
-        prior_clusters: list[PriorClusterRecord] = await store.get_recent_clusters(
-            since_days=effective_settings.storyline_window_days
-        )
-        caller_seen_urls = normalize_seen_urls(seen_urls or set())
-        effective_seen_by_recipient: dict[str, set[str]] = {
-            profile.id: normalize_seen_urls(
-                seen_urls_by_recipient.get(profile.id, set()) | caller_seen_urls
-            )
-            for profile in active_profiles
-        }
-        globally_seen_urls = (
-            set.intersection(*effective_seen_by_recipient.values())
-            if effective_seen_by_recipient
-            else set()
-        )
-        logger.info(
-            "Stage 1 memory loaded: %d globally-seen URL(s) (%dd), %d prior cluster(s) (%dd)",
-            len(globally_seen_urls),
-            effective_settings.seen_url_window_days,
-            len(prior_clusters),
-            effective_settings.storyline_window_days,
-        )
-
-        # Stage 2: Resolve & pool unique RSS feeds and target topics across due recipients
-        resolved_by_profile: dict[str, tuple[list[str], list[RssFeedConfig]]] = {}
-        pooled_feeds: list[RssFeedConfig] = []
-        feed_url_to_source: dict[str, str] = {}
-        pooled_topics: list[str] = []
-        seen_topics_lower: set[str] = set()
-
-        for profile in active_profiles:
-            prof_topics, prof_feeds = resolve_profile_topics_and_feeds(profile)
-            resolved_by_profile[profile.id] = (prof_topics, prof_feeds)
-            for topic in prof_topics:
-                key = topic.strip().lower()
-                if key and key not in seen_topics_lower:
-                    seen_topics_lower.add(key)
-                    pooled_topics.append(topic.strip())
-            for feed in prof_feeds:
-                norm_feed_url = normalize_url(feed.url)
-                if norm_feed_url not in feed_url_to_source:
-                    feed_url_to_source[norm_feed_url] = feed.name
-                    pooled_feeds.append(feed)
-
-        max_lookback = max((_effective_lookback_hours(p) for p in active_profiles), default=36)
-        max_per_feed = int(global_config.get("max_articles_per_source") or 15)
-
-        logger.info(
-            "Stage 2: Fetching %d unique RSS feed(s) for %d due recipient(s)",
-            len(pooled_feeds),
-            len(active_profiles),
-        )
-        rss_articles = await fetch_rss_feeds(
-            pooled_feeds,
-            lookback_hours=max_lookback,
-            max_per_feed=max_per_feed,
-        )
-        logger.info("Stage 2 complete: %d unique RSS article(s) gathered", len(rss_articles))
-
-        # Stage 3: Adaptive ADK ResearchAgent (batched across topics; skipped on --gather-only)
-        if gather_only:
-            all_articles = rss_articles
-        else:
-            logger.info(
-                "Stage 3: Running ADK ResearchAgent across %d topic(s)", len(pooled_topics)
-            )
-            all_articles = await _run_batched_research(
-                rss_articles,
-                pooled_topics,
-                max_lookback,
-                effective_settings,
-                budget,
-                globally_seen_urls=globally_seen_urls,
+                recipients_processed=processed,
+                recipients_failed=recipients_failed,
+                articles_gathered=len(all_articles),
+                articles_deduped_cross_day=articles_deduped_cross_day,
+                clusters_formed=clusters_formed,
+                developing_stories_linked=developing_stories_linked,
+                scrapes_performed=budget.scrape_calls,
+                llm_calls=budget.llm_calls,
+                input_tokens=budget.input_tokens,
+                output_tokens=budget.output_tokens,
+                estimated_cost_usd=budget.estimated_cost_usd(effective_settings.synthesis_model),
+                avg_revisions_per_recipient=(
+                    round(total_revisions / processed, 2) if processed else 0.0
+                ),
+                deterministic_grounding_pass_rate=(
+                    round(grounding_passes / processed, 4) if processed else 1.0
+                ),
+                trace_id=current_trace_id,
             )
 
-        # Stage 4: Pre-filter globally-seen URLs, coalesce same-day URL duplicates, and embed once
-        unseen_candidates, exact_seen_deduped = _filter_unseen_articles(
-            all_articles, globally_seen_urls
-        )
-        grouped_unseen: dict[str, list[RawArticle]] = {}
-        for article in unseen_candidates:
-            canon = normalize_url(article.canonical_url or article.url)
-            grouped_unseen.setdefault(canon, []).append(article)
+            root_span.set_attribute("llm_calls", metrics.llm_calls)
+            root_span.set_attribute("estimated_cost_usd", metrics.estimated_cost_usd)
+            root_span.set_attribute("recipients_failed", metrics.recipients_failed)
 
-        coalesced_candidates: list[RawArticle] = []
-        for copies in grouped_unseen.values():
-            if len(copies) == 1:
-                coalesced_candidates.append(copies[0])
-                continue
-            copies.sort(
-                key=lambda a: (
-                    0 if a.full_text else 1,
-                    -_article_sort_timestamp(a),
-                    a.article_id,
-                )
-            )
-            winner = copies[0]
-            merged_hints: list[str] = []
-            seen_hints: set[str] = set()
-            for copy_art in copies:
-                for hint in copy_art.topic_hints:
-                    cleaned = hint.strip()
-                    key = cleaned.lower()
-                    if cleaned and key not in seen_hints:
-                        seen_hints.add(key)
-                        merged_hints.append(cleaned)
-            if merged_hints != winner.topic_hints:
-                winner = winner.model_copy(update={"topic_hints": merged_hints})
-            coalesced_candidates.append(winner)
-
-        coalesced_candidates.sort(
-            key=lambda a: (-_article_sort_timestamp(a), a.article_id, a.canonical_url)
-        )
-
-        candidate_embeddings: list[list[float]] | None = None
-        if not gather_only and coalesced_candidates:
-            try:
-                embed_inputs = [
-                    build_article_embedding_text(article) for article in coalesced_candidates
-                ]
-                candidate_embeddings = await embed_texts(embed_inputs, effective_settings, budget)
-            except Exception as exc:
-                logger.warning(
-                    "Stage 4 embeddings failed (%s); falling back to singleton clusters",
-                    exc,
-                )
-                candidate_embeddings = None
-
-        # Prepare EmailSender lazily only when real delivery is required
-        sender_instance: EmailSender | None = email_sender
-        if sender_instance is None and not dry_run and not gather_only:
-            smtp_password = effective_settings.resolve_email_password(base_dir=base_dir) or ""
-            sender_instance = SmtpEmailSender(
-                host=effective_settings.smtp_host,
-                port=effective_settings.smtp_port,
-                sender=effective_settings.smtp_sender,
-                password=smtp_password,
-            )
-
-        # Stage 5: Per-recipient isolated clustering, editorial loop & delivery
-        results: list[tuple[RecipientProfile, DigestDraft, DeliveryReceipt]] = []
-        clusters_to_save: dict[str, StoryCluster] = {}
-        cluster_recipients: dict[str, list[str]] = {}
-        updated_profiles: list[RecipientProfile] = []
-        all_cluster_ids_formed: set[str] = set()
-        developing_cluster_ids: set[str] = set()
-        per_recipient_deduped_total = 0
-        recipients_failed = 0
-        total_revisions = 0
-        grounding_passes = 0
-
-        for profile in active_profiles:
-            try:
-                prof_topics, prof_feeds = resolved_by_profile[profile.id]
-                effective_profile = profile.model_copy(
-                    update={
-                        "topics": prof_topics,
-                        "rss_feeds": prof_feeds,
-                        "lookback_hours": _effective_lookback_hours(profile),
-                    }
-                )
-                recipient_seen = effective_seen_by_recipient[profile.id]
-                recipient_priors = [
-                    pc for pc in prior_clusters if profile.id in pc.recipient_ids_sent
-                ]
-
-                if candidate_embeddings is not None and coalesced_candidates:
-                    recipient_all_clusters, recipient_deduped = cluster_and_link_stories(
-                        coalesced_candidates,
-                        candidate_embeddings,
-                        recipient_seen,
-                        recipient_priors,
-                        merge_threshold=effective_settings.cluster_merge_threshold,
-                        storyline_threshold=effective_settings.storyline_link_threshold,
-                        semantic_dedup_threshold=effective_settings.semantic_dedup_threshold,
-                    )
-                else:
-                    unseen_for_recipient, recipient_deduped = _filter_unseen_articles(
-                        coalesced_candidates, recipient_seen
-                    )
-                    recipient_all_clusters = build_singleton_clusters(unseen_for_recipient)
-
-                per_recipient_deduped_total += recipient_deduped
-                for cluster in recipient_all_clusters:
-                    all_cluster_ids_formed.add(cluster.cluster_id)
-                    if cluster.is_developing_story:
-                        developing_cluster_ids.add(cluster.cluster_id)
-
-                recipient_clusters_by_id = {
-                    cluster.cluster_id: cluster for cluster in recipient_all_clusters
-                }
-                recipient_clusters = filter_clusters_for_recipient(
-                    recipient_all_clusters,
-                    effective_profile,
-                    feed_url_to_source=feed_url_to_source,
-                )
-                recipient_articles = [a for c in recipient_clusters for a in c.articles]
-
-                if gather_only:
-                    header = f"=== Recipient: {profile.email_address} ({profile.id}) ==="
-                    safe_print(f"{header}\n{_format_articles_for_console(recipient_articles)}")
-                    draft = build_fallback_draft(
-                        recipient_articles,
-                        effective_profile.topics,
-                        max_highlights=effective_profile.max_highlights,
-                    )
-                    receipt = DeliveryReceipt(
-                        recipient_id=profile.id,
-                        recipient_email=profile.email_address,
-                        status="dry_run",
-                        provider="gather_only",
-                    )
-                    results.append((profile, draft, receipt))
-                    grounding_passes += 1
-                    continue
-
-                editorial = await run_editorial_loop(
-                    effective_profile,
-                    recipient_clusters,
-                    recipient_seen,
-                    effective_settings,
-                    budget,
-                )
-                total_revisions += editorial.revisions
-                if editorial.verification.passed:
-                    grounding_passes += 1
-
-                manage_url, unsubscribe_url, extra_headers = _build_footer_links_and_headers(
-                    profile, effective_settings, base_dir
-                )
-                subject = render_subject(effective_profile, editorial.draft)
-                plain_text = render_plain_text(
-                    editorial.draft,
-                    manage_url=manage_url,
-                    unsubscribe_url=unsubscribe_url,
-                )
-                html_body = render_html(
-                    editorial.draft,
-                    manage_url=manage_url,
-                    unsubscribe_url=unsubscribe_url,
-                )
-
-                if dry_run:
-                    header = f"=== Recipient: {profile.email_address} ({profile.id}) ==="
-                    safe_print(f"{header}\nSubject: {subject}\n\n{plain_text}")
-                    receipt = DeliveryReceipt(
-                        recipient_id=profile.id,
-                        recipient_email=profile.email_address,
-                        status="dry_run",
-                        provider="dry_run",
-                    )
-                else:
-                    assert sender_instance is not None
-                    receipt = await asyncio.to_thread(
-                        _send_email_compat,
-                        sender_instance,
-                        profile,
-                        subject,
-                        plain_text,
-                        html_body,
-                        extra_headers,
-                    )
-                    if receipt.status == "failed":
-                        recipients_failed += 1
-                    elif receipt.status == "sent":
-                        sent_articles, cluster_id_map, matched_clusters = (
-                            _collect_sent_articles_and_clusters(
-                                editorial.draft,
-                                recipient_clusters,
-                                recipient_clusters_by_id,
+            # Stage 7: Persist story clusters, cadence timestamps, RunMetrics, and prune
+            if not gather_only:
+                with tracer.start_as_current_span("memory.persist_and_prune") as persist_span:
+                    persist_span.set_attribute("dry_run", dry_run)
+                    clusters_saved_count = 0
+                    pruned_count = 0
+                    if not dry_run and clusters_to_save:
+                        try:
+                            await store.save_story_clusters(
+                                list(clusters_to_save.values()),
+                                recipient_ids_by_cluster=cluster_recipients,
                             )
-                        )
-                        if sent_articles:
-                            try:
-                                await store.record_sent_articles(
-                                    sent_articles, profile.id, cluster_id_map
-                                )
-                            except Exception as exc:
-                                logger.exception(
-                                    "Failed to record sent articles for %s: %s", profile.id, exc
-                                )
-                        for cid, saved_cluster in matched_clusters.items():
-                            if cid not in clusters_to_save:
-                                clusters_to_save[cid] = saved_cluster
-                            rec_list = cluster_recipients.setdefault(cid, [])
-                            if profile.id not in rec_list:
-                                rec_list.append(profile.id)
-
-                        if loaded_from_store:
-                            sent_now = datetime.now(UTC)
-                            updated_profiles.append(
-                                profile.model_copy(
-                                    update={
-                                        "last_digest_sent_at": sent_now,
-                                        "updated_at": sent_now,
-                                    }
-                                )
+                            clusters_saved_count = len(clusters_to_save)
+                        except Exception as exc:
+                            logger.exception("Failed to save story clusters: %s", exc)
+                    if not dry_run and updated_profiles:
+                        try:
+                            await store.upsert_profiles(updated_profiles)
+                        except Exception as exc:
+                            logger.exception(
+                                "Failed to update profile delivery timestamps: %s", exc
                             )
+                    try:
+                        await store.save_run_metrics(metrics)
+                    except Exception as exc:
+                        logger.exception("Failed to save run metrics: %s", exc)
+                    if not dry_run:
+                        try:
+                            pruned_count = await store.prune_expired(
+                                retention_days=effective_settings.memory_retention_days
+                            )
+                            if pruned_count:
+                                logger.info(
+                                    "Stage 7: Pruned %d expired memory record(s) older than %d "
+                                    "days",
+                                    pruned_count,
+                                    effective_settings.memory_retention_days,
+                                )
+                        except Exception as exc:
+                            logger.exception("Failed to prune expired memory records: %s", exc)
+                    persist_span.set_attribute("clusters_saved", clusters_saved_count)
+                    persist_span.set_attribute("pruned_count", pruned_count)
 
-                results.append((profile, editorial.draft, receipt))
-            except Exception as exc:
-                recipients_failed += 1
-                logger.exception(
-                    "Recipient %s (%s) failed: %s", profile.id, profile.email_address, exc
-                )
-                failed_draft = build_fallback_draft([], profile.topics)
-                failed_receipt = DeliveryReceipt(
-                    recipient_id=profile.id,
-                    recipient_email=profile.email_address,
-                    status="failed",
-                    provider="pipeline_error",
-                    error=str(exc),
-                )
-                results.append((profile, failed_draft, failed_receipt))
-
-        processed = len(active_profiles)
-        articles_deduped_cross_day = exact_seen_deduped + per_recipient_deduped_total
-        clusters_formed = len(all_cluster_ids_formed)
-        developing_stories_linked = len(developing_cluster_ids)
-        logger.info(
-            "Stage 4/5 clustering summary: %d candidate(s) -> %d unique cluster(s), "
-            "%d cross-day deduped, %d developing story link(s)",
-            len(coalesced_candidates),
-            clusters_formed,
-            articles_deduped_cross_day,
-            developing_stories_linked,
-        )
-
-        metrics = RunMetrics(
-            run_id=run_id,
-            started_at=started_at,
-            finished_at=datetime.now(UTC),
-            recipients_processed=processed,
-            recipients_failed=recipients_failed,
-            articles_gathered=len(all_articles),
-            articles_deduped_cross_day=articles_deduped_cross_day,
-            clusters_formed=clusters_formed,
-            developing_stories_linked=developing_stories_linked,
-            scrapes_performed=budget.scrape_calls,
-            llm_calls=budget.llm_calls,
-            input_tokens=budget.input_tokens,
-            output_tokens=budget.output_tokens,
-            estimated_cost_usd=budget.estimated_cost_usd(effective_settings.synthesis_model),
-            avg_revisions_per_recipient=(
-                round(total_revisions / processed, 2) if processed else 0.0
-            ),
-            deterministic_grounding_pass_rate=(
-                round(grounding_passes / processed, 4) if processed else 1.0
-            ),
-            trace_id=None,
-        )
-
-        # Stage 7: Persist story clusters, updated cadence timestamps, RunMetrics, and prune
-        if not dry_run and not gather_only:
-            if clusters_to_save:
-                try:
-                    await store.save_story_clusters(
-                        list(clusters_to_save.values()),
-                        recipient_ids_by_cluster=cluster_recipients,
-                    )
-                except Exception as exc:
-                    logger.exception("Failed to save story clusters: %s", exc)
-            if updated_profiles:
-                try:
-                    await store.upsert_profiles(updated_profiles)
-                except Exception as exc:
-                    logger.exception("Failed to update profile delivery timestamps: %s", exc)
-            try:
-                await store.save_run_metrics(metrics)
-            except Exception as exc:
-                logger.exception("Failed to save run metrics: %s", exc)
-            try:
-                pruned = await store.prune_expired(
-                    retention_days=effective_settings.memory_retention_days
-                )
-                if pruned:
-                    logger.info(
-                        "Stage 7: Pruned %d expired memory record(s) older than %d days",
-                        pruned,
-                        effective_settings.memory_retention_days,
-                    )
-            except Exception as exc:
-                logger.exception("Failed to prune expired memory records: %s", exc)
-
-        return results, metrics
+            return results, metrics
     finally:
-        if owns_store:
-            await close_memory_store(store)
+        try:
+            if owns_store:
+                await close_memory_store(store)
+        finally:
+            if owned_telemetry is not None:
+                owned_telemetry.shutdown()
