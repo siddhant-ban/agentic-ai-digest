@@ -18,3 +18,9 @@ critic_model    = "gemini-3.1-flash-lite"
 
 # Monthly billing alert cap (USD)
 monthly_budget_usd = 10
+
+# Self-service web portal & capacity guardrails
+google_oauth_client_id      = "" # Optional at initial bootstrap; set after creating Web OAuth Client ID
+admin_emails                = "you@gmail.com"
+max_active_profiles         = 25
+max_welcome_digests_per_day = 10

@@ -106,3 +106,17 @@ resource "google_secret_manager_secret" "gemini_api_key" {
 
   depends_on = [google_project_service.services["secretmanager.googleapis.com"]]
 }
+
+# Secret Manager shell for HMAC-SHA256 web session, CSRF, and unsubscribe signing secret.
+# Add the secret version out-of-band via `gcloud secrets versions add` before applying Cloud Run resources.
+# Total active secrets stay <= 3/6 Always Free limit.
+resource "google_secret_manager_secret" "web_signing_secret" {
+  project   = var.project_id
+  secret_id = "agentic-emailer-web-signing-secret"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.services["secretmanager.googleapis.com"]]
+}
