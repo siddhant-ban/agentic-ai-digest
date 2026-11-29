@@ -350,7 +350,14 @@ def main(argv: list[str] | None = None) -> int:
             from agentic_emailer.web.app import create_app
 
             app = create_app(settings=settings)
-            uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+            uvicorn.run(
+                app,
+                host=args.host,
+                port=args.port,
+                log_level="info",
+                proxy_headers=True,
+                forwarded_allow_ips="*",
+            )
             return 0
         except KeyboardInterrupt:
             return 130
