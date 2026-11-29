@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field, field_validator
 
-from agentic_emailer.models import RawArticle, RecipientProfile, RunMetrics, StoryCluster
+from agentic_emailer.models import (
+    InviteCode,
+    RawArticle,
+    RecipientProfile,
+    RunMetrics,
+    StoryCluster,
+    WaitlistEntry,
+)
 
 
 def ensure_utc(dt: datetime) -> datetime:
@@ -45,6 +52,7 @@ class PriorClusterRecord(BaseModel):
     summary: str = ""
     urls: list[str] = Field(default_factory=list)
     embedding: list[float] = Field(default_factory=list)
+    recipient_ids_sent: list[str] = Field(default_factory=list)
     last_updated_at: datetime
 
     @field_validator("cluster_id", "canonical_title")
@@ -67,9 +75,30 @@ class MemoryStore(Protocol):
 
     async def load_active_profiles(self) -> list[RecipientProfile]: ...
 
+    async def list_all_profiles(self) -> list[RecipientProfile]: ...
+
+    async def get_profile(self, profile_id: str) -> RecipientProfile | None: ...
+
+    async def get_profile_by_email(self, email_address: str) -> RecipientProfile | None: ...
+
+    async def count_active_profiles(self) -> int: ...
+
     async def upsert_profiles(self, profiles: list[RecipientProfile]) -> int: ...
 
+    async def create_profile_with_capacity_check(
+        self,
+        profile: RecipientProfile,
+        max_active_profiles: int,
+    ) -> bool: ...
+
     async def get_seen_urls(self, since_days: int = 14) -> set[str]: ...
+
+    async def get_seen_urls_by_recipient(
+        self,
+        recipient_ids: list[str] | None = None,
+        *,
+        since_days: int = 14,
+    ) -> dict[str, set[str]]: ...
 
     async def get_recent_clusters(self, since_days: int = 7) -> list[PriorClusterRecord]: ...
 
@@ -80,7 +109,44 @@ class MemoryStore(Protocol):
         cluster_ids: dict[str, str],
     ) -> None: ...
 
-    async def save_story_clusters(self, clusters: list[StoryCluster]) -> None: ...
+    async def save_story_clusters(
+        self,
+        clusters: list[StoryCluster],
+        *,
+        recipient_ids_by_cluster: dict[str, list[str]] | None = None,
+    ) -> None: ...
+
+    async def add_to_waitlist(self, entry: WaitlistEntry) -> WaitlistEntry: ...
+
+    async def list_waitlist(self) -> list[WaitlistEntry]: ...
+
+    async def update_waitlist_status(
+        self,
+        email_address: str,
+        status: Literal["waiting", "invited", "admitted"],
+    ) -> bool: ...
+
+    async def upsert_invite_code(self, invite: InviteCode) -> None: ...
+
+    async def get_invite_code(self, code: str) -> InviteCode | None: ...
+
+    async def list_invite_codes(self) -> list[InviteCode]: ...
+
+    async def redeem_invite_code(
+        self,
+        code: str,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[bool, str]: ...
+
+    async def check_and_increment_rate_limit(
+        self,
+        key: str,
+        *,
+        limit: int,
+        window_seconds: int,
+        now: datetime | None = None,
+    ) -> tuple[bool, int]: ...
 
     async def save_run_metrics(self, metrics: RunMetrics) -> None: ...
 

@@ -9,6 +9,18 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+CadenceType = Literal["daily", "every_2_days", "weekly"]
+TopicCategory = Literal[
+    "AI/Tech",
+    "Startups/Business",
+    "Markets/Finance",
+    "Science/Health",
+    "World/Policy",
+]
+
+
+def _normalize_header_text(value: str) -> str:
+    return " ".join(value.replace("\r", " ").replace("\n", " ").split())
 
 
 class RssFeedConfig(BaseModel):
@@ -37,6 +49,18 @@ class RecipientProfile(BaseModel):
     rss_feeds: list[RssFeedConfig] = Field(default_factory=list)
     lookback_hours: int = Field(default=36, ge=1, le=720)
     max_highlights: int = Field(default=8, ge=1, le=20)
+    display_name: str = ""
+    auth_sub: str | None = None
+    cadence: CadenceType = "daily"
+    starter_topic_ids: list[str] = Field(default_factory=list)
+    custom_topics: list[str] = Field(default_factory=list)
+    custom_feeds: list[RssFeedConfig] = Field(default_factory=list)
+    invited_by: str | None = None
+    unsubscribed_at: datetime | None = None
+    last_digest_sent_at: datetime | None = None
+    last_welcome_triggered_at: datetime | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @field_validator("id")
     @classmethod
@@ -49,7 +73,12 @@ class RecipientProfile(BaseModel):
     @field_validator("subject_prefix")
     @classmethod
     def _strip_subject_prefix(cls, value: str) -> str:
-        return value.strip()
+        return _normalize_header_text(value)
+
+    @field_validator("display_name")
+    @classmethod
+    def _strip_display_name(cls, value: str) -> str:
+        return _normalize_header_text(value)
 
     @field_validator("email_address")
     @classmethod
@@ -57,6 +86,79 @@ class RecipientProfile(BaseModel):
         cleaned = value.strip()
         if not EMAIL_REGEX.match(cleaned):
             raise ValueError(f"Invalid email address: {value!r}")
+        return cleaned
+
+
+class StarterTopic(BaseModel):
+    """Curated starter topic entry with default RSS sources."""
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    category: TopicCategory
+    description: str = Field(min_length=1)
+    search_topic: str = Field(min_length=1)
+    default_feeds: list[RssFeedConfig] = Field(default_factory=list)
+
+    @field_validator("id", "name", "description", "search_topic")
+    @classmethod
+    def _strip_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("StarterTopic field must not be blank")
+        return cleaned
+
+
+class TopicModerationVerdict(BaseModel):
+    """Structured verdict from LLM topic moderation (fail-closed)."""
+
+    allowed: bool
+    sanitized_topic: str = ""
+    reason: str = ""
+    category: str = "custom"
+
+
+class WaitlistEntry(BaseModel):
+    """Waitlist signup record when active subscriber capacity is reached."""
+
+    email_address: str
+    display_name: str = ""
+    auth_sub: str | None = None
+    requested_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    status: Literal["waiting", "invited", "admitted"] = "waiting"
+    notes: str = ""
+
+    @field_validator("email_address")
+    @classmethod
+    def _validate_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not EMAIL_REGEX.match(cleaned):
+            raise ValueError(f"Invalid email address: {value!r}")
+        return cleaned
+
+    @field_validator("display_name", "notes")
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        return _normalize_header_text(value)
+
+
+class InviteCode(BaseModel):
+    """VIP invite code allowing priority registration or capacity bypass."""
+
+    code: str = Field(min_length=4, max_length=64)
+    created_by: str = "admin"
+    max_uses: int = Field(default=1, ge=1, le=1000)
+    uses: int = Field(default=0, ge=0)
+    active: bool = True
+    expires_at: datetime | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    note: str = ""
+
+    @field_validator("code")
+    @classmethod
+    def _normalize_code(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if len(cleaned) < 4 or any(ch.isspace() for ch in cleaned):
+            raise ValueError("Invite code must be at least 4 non-whitespace characters")
         return cleaned
 
 

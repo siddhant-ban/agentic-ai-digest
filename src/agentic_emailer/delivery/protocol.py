@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
 
 from agentic_emailer.models import DeliveryReceipt, RecipientProfile
@@ -17,6 +18,8 @@ class EmailSender(Protocol):
         subject: str,
         plain_text: str,
         html_body: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> DeliveryReceipt:
         """Deliver a rendered digest email to a single recipient and return a receipt."""
         ...
