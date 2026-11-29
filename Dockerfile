@@ -37,4 +37,7 @@ COPY --from=builder --chown=appuser:appuser /app/.venv /app/.venv
 
 USER appuser
 
-ENTRYPOINT ["agentic-emailer", "run"]
+EXPOSE 8080
+
+ENTRYPOINT ["agentic-emailer"]
+CMD ["run"]
