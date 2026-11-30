@@ -159,7 +159,7 @@ Google Identity Services verifies signed-in users via ID tokens, so **no OAuth c
 2. Configure the consent screen (**External**, app name e.g. `Agentic Emailer`, user support email, developer contact email; no sensitive/restricted scopes are needed beyond default `email`, `profile`, `openid`).
 3. Under **Clients → Create Client → Web application**:
    - **Authorized JavaScript origins**: add your `web_service_url` from `terraform output -raw web_service_url` (and `http://localhost:8080` if testing Google Sign-In locally).
-   - **Authorized redirect URIs**: add `<web_service_url>/auth/google/callback` (and `http://localhost:8080/auth/google/callback` if testing locally).
+   - **Authorized redirect URIs**: add `<web_service_url>/auth/google` (and `http://localhost:8080/auth/google` if testing locally).
 4. Copy the generated **Client ID** into `infra/terraform/terraform.tfvars` (`google_oauth_client_id = "..."`), then re-run:
 
 ```powershell
