@@ -17,3 +17,13 @@ output "cloud_run_job_name" {
   description = "Name of the Cloud Run Job provisioned for daily digest execution."
   value       = google_cloud_run_v2_job.digest.name
 }
+
+output "web_service_name" {
+  description = "Name of the Cloud Run Service provisioned for the self-service web portal."
+  value       = google_cloud_run_v2_service.web.name
+}
+
+output "web_service_url" {
+  description = "Public HTTPS URL of the Cloud Run self-service web portal."
+  value       = google_cloud_run_v2_service.web.uri
+}

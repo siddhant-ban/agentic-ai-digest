@@ -109,3 +109,37 @@ variable "budget_currency_code" {
   type        = string
   default     = ""
 }
+
+variable "google_oauth_client_id" {
+  description = "Google Identity Services Web OAuth 2.0 Client ID for the self-service portal."
+  type        = string
+  default     = ""
+}
+
+variable "admin_emails" {
+  description = "Comma-separated list of admin Google account email addresses authorized for /admin."
+  type        = string
+  default     = ""
+}
+
+variable "max_active_profiles" {
+  description = "Maximum number of active self-service subscriber profiles before waitlist gating activates."
+  type        = number
+  default     = 25
+
+  validation {
+    condition     = var.max_active_profiles >= 1 && floor(var.max_active_profiles) == var.max_active_profiles
+    error_message = "max_active_profiles must be a whole number of at least 1."
+  }
+}
+
+variable "max_welcome_digests_per_day" {
+  description = "Global daily cap on immediate Welcome Digest Cloud Run Job triggers from the web portal."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.max_welcome_digests_per_day >= 0 && floor(var.max_welcome_digests_per_day) == var.max_welcome_digests_per_day
+    error_message = "max_welcome_digests_per_day must be a whole number of at least 0."
+  }
+}

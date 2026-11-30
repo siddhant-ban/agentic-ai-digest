@@ -91,6 +91,18 @@ $env:GCP_PROJECT_ID = "your-gcp-project-id"
 uv run agentic-emailer run --config config.ci.json --dry-run
 ```
 
+### 3. Run the Self-Service Web Portal Locally
+
+Use `LOCAL_DEV_AUTH=true` to test onboarding, curated + LLM-moderated custom topics, live SSRF-safe RSS probes, `/admin`, and signed `/unsubscribe/{token}` links without needing a Google OAuth Client ID (`LOCAL_DEV_AUTH` is automatically disabled if `K_SERVICE` is set on Cloud Run):
+
+```powershell
+$env:LOCAL_DEV_AUTH = "true"
+$env:ADMIN_EMAILS = "admin@example.com"
+uv run agentic-emailer web --port 8080
+```
+
+Open `http://localhost:8080` in your browser.
+
 ---
 
 ## Evaluation & Quality Verification
@@ -122,7 +134,7 @@ Full step-by-step bootstrap instructions (Terraform provisioning, Artifact Regis
 
 ### GitHub Actions Workflows
 - **`.github/workflows/ci.yml`** (PRs & `main`): Runs `ruff`, `mypy`, deterministic invariants (`pytest`), deterministic offline evals, `terraform fmt -check` + `terraform validate`, and a non-root Docker build smoke check.
-- **`.github/workflows/deploy.yml`** (`main` push & manual): Authenticates via keyless GitHub OIDC Workload Identity Federation (`refs/heads/main` only), builds and pushes the container image to Artifact Registry, and updates `agentic-digest-job`.
+- **`.github/workflows/deploy.yml`** (`main` push & manual): Authenticates via keyless GitHub OIDC Workload Identity Federation (`refs/heads/main` only), builds and pushes the container image to Artifact Registry, and updates both `agentic-digest-job` and `agentic-emailer-web`.
 - **`.github/workflows/eval-full.yml`** (manual dispatch & `v*` tags): Runs the full live LLM-as-judge eval suite (with optional `synthesis_model`, `judge_model`, and `single_shot` inputs), posts the Markdown scorecard directly to GitHub Step Summary, and uploads JSON/Markdown artifacts.
 
 ---
@@ -132,8 +144,8 @@ Full step-by-step bootstrap instructions (Terraform provisioning, Artifact Regis
 ```text
 agentic_emailer/
 ├── src/agentic_emailer/
-│   ├── cli.py                # CLI: run | seed-profiles | inspect-runs
-│   ├── config.py             # Typed Pydantic Settings (models, GCP, budgets, OTel, SMTP)
+│   ├── cli.py                # CLI: run | seed-profiles | inspect-runs | web
+│   ├── config.py             # Typed Pydantic Settings (models, GCP, budgets, OTel, SMTP, web)
 │   ├── models.py             # Pydantic v2 domain contracts
 │   ├── budget.py             # Hard per-run LLM/token/scrape/search ceilings
 │   ├── pipeline.py           # Async stage orchestrator + bounded editorial loop + OTel spans

@@ -86,3 +86,4 @@ jobs:
           echo "Container UID: ${UID_OUT}"
           test "${UID_OUT}" = "10001"
           docker run --rm agentic-emailer:ci --help
+          docker run --rm agentic-emailer:ci web --help

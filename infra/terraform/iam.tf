@@ -43,6 +43,59 @@ resource "google_secret_manager_secret_iam_member" "digest_runner_gemini_secret"
   member    = "serviceAccount:${google_service_account.digest_runner.email}"
 }
 
+# Scoped access to the web signing secret so digest emails can mint signed unsubscribe URLs.
+resource "google_secret_manager_secret_iam_member" "digest_runner_web_signing_secret" {
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.web_signing_secret.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.digest_runner.email}"
+}
+
+
+# --- 1b. Web Portal Runtime Service Account (Cloud Run Service) ---
+
+resource "google_service_account" "web_app" {
+  project      = var.project_id
+  account_id   = "web-app-sa"
+  display_name = "Agentic Emailer Web Portal"
+  description  = "Least-privilege runtime identity for the agentic-emailer-web Cloud Run Service."
+
+  depends_on = [google_project_service.services["iam.googleapis.com"]]
+}
+
+locals {
+  web_app_project_roles = toset([
+    "roles/aiplatform.user",
+    "roles/datastore.user",
+    "roles/logging.logWriter",
+  ])
+}
+
+resource "google_project_iam_member" "web_app_roles" {
+  for_each = local.web_app_project_roles
+
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.web_app.email}"
+}
+
+# Scoped access to ONLY the web signing secret (NO access to smtp_password).
+resource "google_secret_manager_secret_iam_member" "web_app_web_signing_secret" {
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.web_signing_secret.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.web_app.email}"
+}
+
+# Scoped access to ONLY the Gemini API key secret when using Gemini API mode (var.use_vertex_ai = false).
+resource "google_secret_manager_secret_iam_member" "web_app_gemini_secret" {
+  count     = var.use_vertex_ai ? 0 : 1
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.gemini_api_key[0].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.web_app.email}"
+}
+
 
 # --- 2. Scheduler Invoker Service Account (Cloud Scheduler -> Cloud Run Job) ---
 # Scoped roles/run.invoker is bound directly on the Cloud Run Job in cloud_run.tf.
@@ -63,7 +116,7 @@ resource "google_service_account" "github_deploy" {
   project      = var.project_id
   account_id   = "github-deploy-sa"
   display_name = "Agentic Emailer GitHub Deployer"
-  description  = "Keyless CI/CD identity for pushing images to Artifact Registry and updating agentic-digest-job."
+  description  = "Keyless CI/CD identity for pushing images to Artifact Registry and updating agentic-digest-job and agentic-emailer-web."
 
   depends_on = [google_project_service.services["iam.googleapis.com"]]
 }
@@ -83,9 +136,15 @@ resource "google_project_iam_member" "github_deploy_run_developer" {
   member  = "serviceAccount:${google_service_account.github_deploy.email}"
 }
 
-# Scoped actAs permission on ONLY digest-runner-sa so Cloud Run Job updates can attach it.
+# Scoped actAs permission on ONLY digest-runner-sa and web-app-sa so Cloud Run updates can attach them.
 resource "google_service_account_iam_member" "github_deploy_act_as_runner" {
   service_account_id = google_service_account.digest_runner.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.github_deploy.email}"
+}
+
+resource "google_service_account_iam_member" "github_deploy_act_as_web_app" {
+  service_account_id = google_service_account.web_app.name
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.github_deploy.email}"
 }

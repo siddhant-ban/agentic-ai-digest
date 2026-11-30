@@ -44,6 +44,8 @@ Edit `infra/terraform/terraform.tfvars`:
 - `region`: keep `"us-central1"` (Tier-1 Always Free for Cloud Run & Firestore)
 - `github_repo`: `"siddhant-ban/agentic-ai-digest"` (or your fork in `owner/repo` format)
 - `smtp_sender`: your Gmail sender address
+- `admin_emails`: comma-separated admin email(s) authorized for `/admin`
+- `google_oauth_client_id`: leave `""` on the first apply, then fill in after creating your Web OAuth Client ID in Step 4b below
 
 ---
 
@@ -64,7 +66,8 @@ terraform -chdir=infra/terraform plan
 terraform -chdir=infra/terraform apply `
   "-target=google_artifact_registry_repository.docker" `
   "-target=google_secret_manager_secret.smtp_password" `
-  "-target=google_secret_manager_secret.gemini_api_key"
+  "-target=google_secret_manager_secret.gemini_api_key" `
+  "-target=google_secret_manager_secret.web_signing_secret"
 ```
 
 ### 3b. Push the Initial Container Image (Choose ONE Option)
@@ -110,30 +113,57 @@ try {
     Remove-Item $tmp -Force -ErrorAction SilentlyContinue
     $key = $null
 }
+
+# 3) Web HMAC signing secret (sessions, CSRF, and RFC 8058 unsubscribe tokens)
+$signingSecret = uv run python -c "import secrets; print(secrets.token_urlsafe(48), end='')"
+$tmp = [System.IO.Path]::GetTempFileName()
+try {
+    [System.IO.File]::WriteAllText($tmp, $signingSecret)
+    gcloud secrets versions add agentic-emailer-web-signing-secret --data-file=$tmp
+} finally {
+    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    $signingSecret = $null
+}
 ```
 
 **macOS / Linux (bash):**
 ```bash
 printf '%s' "YOUR_GMAIL_APP_PASSWORD" | gcloud secrets versions add agentic-emailer-smtp-password --data-file=-
 printf '%s' "YOUR_GEMINI_API_KEY" | gcloud secrets versions add agentic-emailer-gemini-api-key --data-file=-
+python3 -c "import secrets; print(secrets.token_urlsafe(48), end='')" | gcloud secrets versions add agentic-emailer-web-signing-secret --data-file=-
 ```
 
-> **Always Free Guardrail (<= 6 Active Secret Versions):** With both secrets active (2 versions total), you remain well under the 6-version Always Free limit. When rotating either secret, destroy old versions (`gcloud secrets versions destroy <VERSION> --secret=<SECRET_ID>`) so total active versions remain `<= 6`.
+> **Always Free Guardrail (<= 6 Active Secret Versions):** With all secrets active (2–3 versions total, depending on `use_vertex_ai`), you remain well under the 6-version Always Free limit. When rotating any secret, destroy old versions (`gcloud secrets versions destroy <VERSION> --secret=<SECRET_ID>`) so total active versions remain `<= 6`.
 
 ---
 
 ## Step 4: Provision the Complete GCP Stack (`terraform apply`)
 
-Now apply the full Terraform stack (IAM, WIF, Firestore, Cloud Run Job, Cloud Scheduler, and Billing Budget alerts):
+Now apply the full Terraform stack (IAM, WIF, Firestore, Cloud Run Job, Cloud Run Web Service, Cloud Scheduler, and Billing Budget alerts):
 
 ```powershell
 terraform -chdir=infra/terraform apply
 ```
 
-Capture the Terraform outputs for Step 6:
+Capture the Terraform outputs for Steps 4b and 6:
 
 ```powershell
 terraform -chdir=infra/terraform output
+```
+
+### Step 4b: Configure Google Sign-In (OAuth Consent Screen & Web Client ID)
+
+Google Identity Services verifies signed-in users via ID tokens, so **no OAuth client secret is required** (keeping Secret Manager within Always Free limits):
+
+1. Open **Google Cloud Console → Google Auth Platform** (or **APIs & Services → OAuth consent screen**).
+2. Configure the consent screen (**External**, app name e.g. `Agentic Emailer`, user support email, developer contact email; no sensitive/restricted scopes are needed beyond default `email`, `profile`, `openid`).
+3. Under **Clients → Create Client → Web application**:
+   - **Authorized JavaScript origins**: add your `web_service_url` from `terraform output -raw web_service_url` (and `http://localhost:8080` if testing Google Sign-In locally).
+   - **Authorized redirect URIs**: add `<web_service_url>/auth/google/callback` (and `http://localhost:8080/auth/google/callback` if testing locally).
+4. Copy the generated **Client ID** into `infra/terraform/terraform.tfvars` (`google_oauth_client_id = "..."`), then re-run:
+
+```powershell
+terraform -chdir=infra/terraform apply
 ```
 
 ---
@@ -162,7 +192,7 @@ In your GitHub repository, open **Settings → Secrets and variables → Actions
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Output of `terraform -chdir=infra/terraform output -raw workload_identity_provider` |
 | `GCP_DEPLOY_SA_EMAIL` | Output of `terraform -chdir=infra/terraform output -raw github_deploy_sa_email` |
 
-Once configured, every push to `main` automatically authenticates via GitHub OIDC Workload Identity Federation, builds and pushes a new container image to Artifact Registry, and updates `agentic-digest-job`.
+Once configured, every push to `main` automatically authenticates via GitHub OIDC Workload Identity Federation, builds and pushes a single container image to Artifact Registry, and updates both `agentic-digest-job` and `agentic-emailer-web`.
 
 ---
 
@@ -202,7 +232,8 @@ Verify in the Google Cloud Console:
 |---|---|---|
 | Region | `us-central1` | Tier-1 Always Free eligible |
 | Cloud Run Job | 1 vCPU, 512 MiB, ~3 min/day | 180k vCPU-sec / 360k GiB-sec per month |
+| Cloud Run Service | `agentic-emailer-web`, 1 vCPU, 512 MiB, `min=0, max=2` | 180k vCPU-sec / 360k GiB-sec / 2M req per month |
 | Artifact Registry Cleanup | Keep 3 recent versions, delete older >24h | 0.5 GiB storage |
-| Secret Manager | 1 secret (`agentic-emailer-smtp-password`) | 6 active secret versions |
+| Secret Manager | 2–3 secrets (`smtp-password`, `web-signing-secret`, optional `gemini-api-key`) | 6 active secret versions |
 | Cloud Scheduler | 1 job (`daily-agentic-digest`) | 3 jobs |
 | Firestore Retention | Programmatic 30-day pruning in app code | 1 GiB storage, 50k reads / 20k writes / 20k deletes per day |
