@@ -56,6 +56,7 @@ class RecipientProfile(BaseModel):
     custom_topics: list[str] = Field(default_factory=list)
     custom_feeds: list[RssFeedConfig] = Field(default_factory=list)
     invited_by: str | None = None
+    age_confirmed_at: datetime | None = None
     unsubscribed_at: datetime | None = None
     last_digest_sent_at: datetime | None = None
     last_welcome_triggered_at: datetime | None = None
@@ -123,6 +124,7 @@ class WaitlistEntry(BaseModel):
     email_address: str
     display_name: str = ""
     auth_sub: str | None = None
+    age_confirmed_at: datetime | None = None
     requested_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     status: Literal["waiting", "invited", "admitted"] = "waiting"
     notes: str = ""

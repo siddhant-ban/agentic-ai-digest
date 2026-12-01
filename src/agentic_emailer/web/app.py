@@ -70,6 +70,7 @@ CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
     "script-src 'self' https://accounts.google.com/gsi/client; "
     "style-src 'self' https://accounts.google.com/gsi/style; "
+    "font-src 'self'; "
     "frame-src https://accounts.google.com/gsi/; "
     "connect-src 'self' https://accounts.google.com/gsi/; "
     "img-src 'self' data: https:; "
@@ -167,6 +168,8 @@ def create_app(
         return response
 
     def _base_context(request: Request, user: AuthenticatedUser | None) -> dict[str, Any]:
+        operator_name = app_settings.operator_name.strip() or "Agentic News Digest"
+        dmca_agent_name = app_settings.dmca_agent_name.strip() or operator_name
         return {
             "request": request,
             "user": user,
@@ -175,6 +178,11 @@ def create_app(
             "local_dev_default_admin": LOCAL_DEV_DEFAULT_ADMIN_EMAIL,
             "google_oauth_client_id": app_settings.google_oauth_client_id.strip(),
             "public_web_base_url": app_settings.public_web_base_url.strip().rstrip("/"),
+            "min_age_years": app_settings.min_age_years,
+            "operator_name": operator_name,
+            "sender_postal_address": app_settings.sender_postal_address.strip(),
+            "dmca_agent_name": dmca_agent_name,
+            "dmca_agent_email": app_settings.resolve_dmca_agent_email(),
             "msg": (request.query_params.get("msg") or "").strip(),
             "err": (request.query_params.get("err") or "").strip(),
         }
@@ -226,6 +234,20 @@ def create_app(
             }
         )
         return templates.TemplateResponse(request, "landing.html", ctx)
+
+    @app.get("/legal", response_class=HTMLResponse)
+    async def legal_page(request: Request) -> Response:
+        user = get_current_user(request, app_settings)
+        ctx = _base_context(request, user)
+        return templates.TemplateResponse(request, "legal.html", ctx)
+
+    @app.get("/privacy")
+    async def privacy_redirect() -> Response:
+        return RedirectResponse(url="/legal#privacy", status_code=302)
+
+    @app.get("/dmca")
+    async def dmca_redirect() -> Response:
+        return RedirectResponse(url="/legal#dmca", status_code=302)
 
     # ------------------------------------------------------------------
     # Authentication
@@ -377,6 +399,7 @@ def create_app(
         cadence: str = Form(default="daily"),
         max_highlights: int = Form(default=8),
         enabled: str | None = Form(default=None),
+        age_confirmed: str | None = Form(default=None),
         starter_topic_ids: list[str] = Form(default=[]),  # noqa: B008
         invite_code: str = Form(default=""),
     ) -> Response:
@@ -406,6 +429,22 @@ def create_app(
         existing = await _load_user_profile(user)
         now = datetime.now(UTC)
         is_enabled = enabled is not None or existing is None
+        requires_age_confirm = existing is None or (
+            is_enabled and existing.age_confirmed_at is None
+        )
+        if requires_age_confirm and age_confirmed is None:
+            return _redirect(
+                "/dashboard",
+                err=(
+                    f"Please confirm that you are at least {app_settings.min_age_years} years old "
+                    "to activate your profile."
+                ),
+            )
+        confirmed_at = (
+            existing.age_confirmed_at
+            if existing is not None and existing.age_confirmed_at is not None
+            else (now if age_confirmed is not None else None)
+        )
         clean_prefix = sanitize_subject_prefix(subject_prefix)
         clean_name = " ".join(display_name.split()).strip()[:80] or user.display_name
         lookback = lookback_hours_for_cadence(typed_cadence)
@@ -419,6 +458,7 @@ def create_app(
                     "lookback_hours": lookback,
                     "max_highlights": bounded_highlights,
                     "enabled": is_enabled,
+                    "age_confirmed_at": confirmed_at,
                     "unsubscribed_at": None if is_enabled else (existing.unsubscribed_at or now),
                     "starter_topic_ids": clean_starter_ids,
                     "auth_sub": existing.auth_sub or user.auth_sub,
@@ -438,6 +478,7 @@ def create_app(
                 lookback_hours=lookback,
                 max_highlights=bounded_highlights,
                 starter_topic_ids=clean_starter_ids,
+                age_confirmed_at=confirmed_at,
                 created_at=now,
                 updated_at=now,
             )
@@ -588,6 +629,7 @@ def create_app(
             validated_feed = await validate_rss_feed_url(
                 feed_url,
                 feed_name=feed_name.strip() or None,
+                blocked_domains=app_settings.parsed_blocked_feed_domains(),
             )
         except ValueError as exc:
             return _redirect("/dashboard", err=str(exc))
@@ -716,6 +758,7 @@ def create_app(
         email_address: str = Form(default=""),
         display_name: str = Form(default=""),
         notes: str = Form(default=""),
+        age_confirmed: str | None = Form(default=None),
     ) -> Response:
         user = get_current_user(request, app_settings)
         _require_csrf(csrf_token, user)
@@ -725,6 +768,19 @@ def create_app(
 
         if not EMAIL_REGEX.match(target_email):
             return _redirect(redirect_target, err="Enter a valid email address to join waitlist.")
+
+        existing_profile = await _load_user_profile(user) if user is not None else None
+        existing_age_confirmed = (
+            existing_profile.age_confirmed_at if existing_profile is not None else None
+        )
+        if existing_age_confirmed is None and age_confirmed is None:
+            return _redirect(
+                redirect_target,
+                err=(
+                    f"Please confirm that you are at least {app_settings.min_age_years} years old "
+                    "to join the waitlist."
+                ),
+            )
 
         allowed, _ = await active_store.check_and_increment_rate_limit(
             f"waitlist:{_client_key(request)}",
@@ -741,6 +797,7 @@ def create_app(
             email_address=target_email,
             display_name=(display_name.strip() or (user.display_name if user else ""))[:80],
             auth_sub=user.auth_sub if user else None,
+            age_confirmed_at=existing_age_confirmed or datetime.now(UTC),
             notes=notes.strip()[:200],
         )
         await active_store.add_to_waitlist(entry)

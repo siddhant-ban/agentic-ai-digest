@@ -86,6 +86,16 @@ resource "google_cloud_run_v2_job" "digest" {
         }
 
         env {
+          name  = "SENDER_POSTAL_ADDRESS"
+          value = var.sender_postal_address
+        }
+
+        env {
+          name  = "BLOCKED_FEED_DOMAINS"
+          value = var.blocked_feed_domains
+        }
+
+        env {
           name = "EMAIL_PASSWORD"
           value_source {
             secret_key_ref {
@@ -266,6 +276,41 @@ resource "google_cloud_run_v2_service" "web" {
       env {
         name  = "MAX_WELCOME_DIGESTS_PER_DAY"
         value = tostring(var.max_welcome_digests_per_day)
+      }
+
+      env {
+        name  = "SMTP_SENDER"
+        value = var.smtp_sender
+      }
+
+      env {
+        name  = "MIN_AGE_YEARS"
+        value = tostring(var.min_age_years)
+      }
+
+      env {
+        name  = "SENDER_POSTAL_ADDRESS"
+        value = var.sender_postal_address
+      }
+
+      env {
+        name  = "OPERATOR_NAME"
+        value = var.operator_name
+      }
+
+      env {
+        name  = "DMCA_AGENT_NAME"
+        value = var.dmca_agent_name
+      }
+
+      env {
+        name  = "DMCA_AGENT_EMAIL"
+        value = var.dmca_agent_email
+      }
+
+      env {
+        name  = "BLOCKED_FEED_DOMAINS"
+        value = var.blocked_feed_domains
       }
 
       env {
