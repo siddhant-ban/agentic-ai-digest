@@ -48,6 +48,7 @@ from agentic_emailer.memory import (
     embed_texts,
 )
 from agentic_emailer.models import (
+    EMAIL_REGEX,
     CadenceType,
     CriticVerdict,
     DeliveryReceipt,
@@ -67,6 +68,7 @@ from agentic_emailer.observability import (
     log_context,
 )
 from agentic_emailer.topics import (
+    is_domain_blocked,
     is_profile_due,
     lookback_hours_for_cadence,
     resolve_profile_topics_and_feeds,
@@ -1022,20 +1024,28 @@ def _build_footer_links_and_headers(
     profile: RecipientProfile,
     settings: Settings,
     base_dir: Path,
-) -> tuple[str | None, str | None, dict[str, str] | None]:
+) -> tuple[str | None, str | None, str | None, dict[str, str] | None]:
     base_url = settings.public_web_base_url.strip().rstrip("/")
     signing_secret = settings.resolve_web_signing_secret(base_dir=base_dir)
-    if not base_url or not signing_secret or not is_valid_http_url(base_url):
-        return None, None, None
+    if base_url and signing_secret and is_valid_http_url(base_url):
+        manage_url = f"{base_url}/dashboard"
+        unsub_token = create_unsubscribe_token(signing_secret, profile.id, profile.email_address)
+        unsubscribe_url = f"{base_url}/unsubscribe/{unsub_token}"
+        extra_headers = {
+            "List-Unsubscribe": f"<{unsubscribe_url}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+        return manage_url, unsubscribe_url, None, extra_headers
 
-    manage_url = f"{base_url}/dashboard"
-    unsub_token = create_unsubscribe_token(signing_secret, profile.id, profile.email_address)
-    unsubscribe_url = f"{base_url}/unsubscribe/{unsub_token}"
-    extra_headers = {
-        "List-Unsubscribe": f"<{unsubscribe_url}>",
-        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-    }
-    return manage_url, unsubscribe_url, extra_headers
+    clean_sender = settings.smtp_sender.strip()
+    if clean_sender and EMAIL_REGEX.match(clean_sender):
+        return (
+            None,
+            None,
+            clean_sender,
+            {"List-Unsubscribe": f"<mailto:{clean_sender}?subject=Unsubscribe>"},
+        )
+    return None, None, None, None
 
 
 def _send_email_compat(
@@ -1221,8 +1231,19 @@ async def run_digest_pipeline(
             pooled_topics: list[str] = []
             seen_topics_lower: set[str] = set()
 
+            blocked_feed_domains = effective_settings.parsed_blocked_feed_domains()
             for profile in active_profiles:
-                prof_topics, prof_feeds = resolve_profile_topics_and_feeds(profile)
+                prof_topics, raw_prof_feeds = resolve_profile_topics_and_feeds(profile)
+                prof_feeds: list[RssFeedConfig] = []
+                for feed in raw_prof_feeds:
+                    if is_domain_blocked(feed.url, blocked_feed_domains):
+                        logger.warning(
+                            "Skipping blocked RSS feed domain for %s: %s",
+                            profile.id,
+                            feed.url,
+                        )
+                        continue
+                    prof_feeds.append(feed)
                 resolved_by_profile[profile.id] = (prof_topics, prof_feeds)
                 for topic in prof_topics:
                     key = topic.strip().lower()
@@ -1341,6 +1362,12 @@ async def run_digest_pipeline(
                 )
 
             # Prepare EmailSender lazily only when real delivery is required
+            postal_address = effective_settings.sender_postal_address.strip() or None
+            if not dry_run and not gather_only and not postal_address:
+                logger.warning(
+                    "SENDER_POSTAL_ADDRESS is not configured; live emails will omit a physical "
+                    "mailing address footer."
+                )
             sender_instance: EmailSender | None = email_sender
             if sender_instance is None and not dry_run and not gather_only:
                 smtp_password = effective_settings.resolve_email_password(base_dir=base_dir) or ""
@@ -1455,7 +1482,7 @@ async def run_digest_pipeline(
                         if editorial.verification.passed:
                             grounding_passes += 1
 
-                        manage_url, unsubscribe_url, extra_headers = (
+                        manage_url, unsubscribe_url, unsubscribe_mailto, extra_headers = (
                             _build_footer_links_and_headers(
                                 profile, effective_settings, base_dir
                             )
@@ -1465,11 +1492,15 @@ async def run_digest_pipeline(
                             editorial.draft,
                             manage_url=manage_url,
                             unsubscribe_url=unsubscribe_url,
+                            postal_address=postal_address,
+                            unsubscribe_mailto=unsubscribe_mailto,
                         )
                         html_body = render_html(
                             editorial.draft,
                             manage_url=manage_url,
                             unsubscribe_url=unsubscribe_url,
+                            postal_address=postal_address,
+                            unsubscribe_mailto=unsubscribe_mailto,
                         )
 
                         with tracer.start_as_current_span("delivery.send") as delivery_span:

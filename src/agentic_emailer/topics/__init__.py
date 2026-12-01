@@ -9,6 +9,7 @@ from agentic_emailer.topics.catalog import (
 )
 from agentic_emailer.topics.moderator import moderate_custom_topic
 from agentic_emailer.topics.validation import (
+    is_domain_blocked,
     is_profile_due,
     lookback_hours_for_cadence,
     sanitize_subject_prefix,
@@ -21,6 +22,7 @@ __all__ = [
     "STARTER_CATEGORIES",
     "STARTER_TOPICS",
     "STARTER_TOPICS_BY_ID",
+    "is_domain_blocked",
     "is_profile_due",
     "list_starter_topics_by_category",
     "lookback_hours_for_cadence",

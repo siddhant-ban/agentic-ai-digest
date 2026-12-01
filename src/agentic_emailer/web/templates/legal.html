@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Legal, Privacy &amp; DMCA — Agentic News Digest{% endblock %}
+
+{% block content %}
+<div class="mb-md">
+  <h1 class="m-0">Legal, Privacy &amp; Copyright Policy</h1>
+  <p class="muted subtitle-tight">
+    Operated by <strong>{{ operator_name }}</strong>. Quick links:
+    <a href="#privacy">Privacy &amp; Cookies</a> &middot;
+    <a href="#terms">Service &amp; Email Terms</a> &middot;
+    <a href="#dmca">Copyright &amp; DMCA</a>
+  </p>
+</div>
+
+<section id="privacy" class="card">
+  <h2>Privacy &amp; Cookies</h2>
+  <p class="muted">
+    We collect only the minimum information required to personalize and deliver your requested
+    news digests:
+  </p>
+  <ul class="feature-list">
+    <li>Account details from Google Sign-In (email address, display name, and Google subject ID)</li>
+    <li>Your selected starter topics, custom topics, custom RSS feeds, cadence, and delivery timestamps</li>
+    <li>Your minimum-age eligibility confirmation timestamp (we do not collect dates of birth)</li>
+  </ul>
+  <p class="mt-xs">
+    <strong>Zero third-party trackers, external web fonts, or session replay:</strong>
+    This portal loads no external web fonts, behavioral analytics, ad trackers, or session-replay
+    scripts. We use only strictly necessary first-party authentication and CSRF cookies
+    (<code>ae_session</code> and Google Sign-In's <code>g_csrf_token</code>).
+  </p>
+  <p class="m-0">
+    <strong>Your controls:</strong> You can pause delivery, unsubscribe in one click from any email,
+    or permanently delete your profile anytime from your <a href="/dashboard">Dashboard</a>.
+  </p>
+</section>
+
+<section id="terms" class="card">
+  <h2>Service &amp; Email Delivery Terms</h2>
+  <ul class="feature-list">
+    <li><strong>Eligibility:</strong> You must be at least {{ min_age_years }} years old to activate a profile or join the waitlist.</li>
+    <li><strong>Free service (no billing or auto-renewal):</strong> Agentic News Digest is provided free of charge ($0) with no paid subscriptions, payment collection, or auto-renewing charges.</li>
+    <li><strong>Recurring emails &amp; one-click opt-out:</strong> Activating a profile enrolls your email in automated digests on your chosen cadence (daily, every 2 days, or weekly). Every email includes an unsubscribe option, and you may pause or cancel anytime.</li>
+    <li><strong>Custom inputs:</strong> Custom topics are moderated automatically and custom RSS feeds must point to public, lawful feeds.</li>
+  </ul>
+</section>
+
+<section id="dmca" class="card">
+  <h2>Copyright &amp; DMCA Takedown Policy</h2>
+  <p>
+    Agentic News Digest fetches publicly available headlines and articles solely to generate brief,
+    transformative summaries with verbatim links back to the original publishers. We do not
+    republish full articles or bypass paywalls.
+  </p>
+  <p>
+    If you are a copyright owner or publisher and wish to request removal of a citation, exclusion
+    of your RSS feed domain, or submit a notice under 17 U.S.C. &sect; 512(c)(3), please contact
+    our Designated Copyright Agent with: (1) identification of the copyrighted work, (2) the
+    specific URL or feed domain to exclude, (3) your contact information, and (4) a good-faith
+    statement and signature confirming authorization to act on behalf of the rights holder.
+  </p>
+  <div class="alert alert-warn m-0">
+    <strong>Designated Copyright Agent:</strong> {{ dmca_agent_name }}<br>
+    {% if dmca_agent_email %}
+      <strong>Email:</strong>
+      <a href="mailto:{{ dmca_agent_email }}?subject=DMCA%20Notice">{{ dmca_agent_email }}</a><br>
+    {% else %}
+      <strong>Email:</strong> Contact the site administrator (configure <code>DMCA_AGENT_EMAIL</code>).<br>
+    {% endif %}
+    {% if sender_postal_address %}
+      <strong>Mailing Address:</strong> {{ sender_postal_address }}
+    {% else %}
+      <strong>Mailing Address:</strong> Available upon request (configure <code>SENDER_POSTAL_ADDRESS</code>).
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
