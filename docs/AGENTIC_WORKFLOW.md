@@ -22,7 +22,9 @@
 
 ## Active focus
 
+- Upgraded all GitHub Actions workflows (`ci.yml`, `deploy.yml`, `eval-full.yml`) from Node.js 20 to Node.js 24-compatible action versions (`fix/gha-node24-upgrade`).
 - Added the curated `Ontario & Canadian IP Law` starter topic (`ontario-canadian-ip-law`) under `World/Policy` with deterministic per-feed keyword filtering (`include_keywords`), per-feed item caps (`max_items`), multi-recipient feed-pooling isolation, and legal/judicial synthesis prompt precision.
+- Next human step: run one-time GCP bootstrap (`docs/GCP_BOOTSTRAP.md`) and verify live Cloud Run Job execution, Cloud Trace waterfall, Cloud Logging JSON correlation, and `agentic-emailer inspect-runs --backend firestore`.
 
 ## Change log
 
@@ -35,6 +37,15 @@ Newest entries first.
 - **Summary:** Added the curated `ontario-canadian-ip-law` starter topic under `World/Policy` (15 starter topics total across a symmetric 5×3 grid) backed by 24 live-verified feeds spanning CanLII federal/Ontario IP tribunals & courts (TMOB, PAB/CACP, Copyright Board, SCC, FCA, FC, ONCA, ONSC), ISED/CIPO/LSO/IPIC/firm news & annual report trackers, Canadian IP commentary (*IPPractice.ca*, *Barry Sookman*, *Excess Copyright*, *IPilogue*, *Michael Geist*, *Slaw.ca*, *Law Times*, *Canadian Lawyer*), and capped US/EU/WIPO cross-border feeds. Added optional backward-compatible `include_keywords` and `max_items` on `RssFeedConfig`, word-boundary-safe EN+FR keyword filtering before per-feed truncation in `ingestion/rss.py`, `merge_feed_configs()` union pooling and per-recipient filter/cap enforcement in `pipeline.py`, legal citation/court preservation guidance in `synthesis_agent.py`, and zero-mock deterministic tests in `tests/test_invariants_self_service.py`.
 - **Files:** `src/agentic_emailer/models.py`, `src/agentic_emailer/config.py`, `src/agentic_emailer/ingestion/rss.py`, `src/agentic_emailer/topics/catalog.py`, `src/agentic_emailer/topics/__init__.py`, `src/agentic_emailer/pipeline.py`, `src/agentic_emailer/agents/synthesis_agent.py`, `tests/test_invariants_self_service.py`, `docs/AGENTIC_WORKFLOW.md`
 - **Context:** Live probing showed CanLII `rss_new.xml` feeds provide valid UTC timestamps, neutral citations, and legal subject headnotes (unlike raw Lexum `rss.do` feeds which omit dates and subject text). Verified with `pytest` (20 passed), `ruff`, `mypy`, `agentic-emailer-eval --mode deterministic`, and a live weekly (180h) `--dry-run` (80% Canada/Ontario vs. 20% cross-border, 100% grounding pass rate, `$0.0033` run cost).
+
+---
+
+### 2026-12-01 — Upgrade GitHub Actions workflows to Node 24
+
+- **Commit:** `46f3cfc`
+- **Summary:** Upgraded all GitHub Actions references in `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/eval-full.yml` to Node.js 24-compatible versions (`actions/checkout@v7`, `astral-sh/setup-uv@v10.4.0`, `actions/setup-python@v6`, `hashicorp/setup-terraform@v4`, `google-github-actions/auth@v3`, `google-github-actions/setup-gcloud@v3`, `actions/upload-artifact@v7`) to resolve the GitHub Actions Node.js 20 deprecation.
+- **Files:** `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, `.github/workflows/eval-full.yml`, `docs/AGENTIC_WORKFLOW.md`
+- **Context:** `astral-sh/setup-uv` stopped publishing moving major tags in `v8+`, so it is pinned to the full semver tag `@v10.4.0`. Historical tag references in `docs/GITHUB_ACTIONS_CONTEXT.md` and `docs/plans/milestone-3-gcp-terraform-and-cicd.md` were left untouched.
 
 ---
 
