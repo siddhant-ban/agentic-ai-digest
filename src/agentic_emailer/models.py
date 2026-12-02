@@ -28,6 +28,8 @@ class RssFeedConfig(BaseModel):
 
     name: str = Field(min_length=1)
     url: str = Field(min_length=1)
+    include_keywords: list[str] = Field(default_factory=list)
+    max_items: int | None = Field(default=None, ge=1, le=50)
 
     @field_validator("name", "url")
     @classmethod
@@ -35,6 +37,23 @@ class RssFeedConfig(BaseModel):
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Field must not be blank")
+        return cleaned
+
+    @field_validator("include_keywords", mode="before")
+    @classmethod
+    def _clean_keywords(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("include_keywords must be a list of strings")
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            kw = " ".join(str(item or "").split()).strip()
+            key = kw.lower()
+            if kw and key not in seen:
+                seen.add(key)
+                cleaned.append(kw)
         return cleaned
 
 

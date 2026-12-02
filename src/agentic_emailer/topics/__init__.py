@@ -5,6 +5,7 @@ from agentic_emailer.topics.catalog import (
     STARTER_TOPICS,
     STARTER_TOPICS_BY_ID,
     list_starter_topics_by_category,
+    merge_feed_configs,
     resolve_profile_topics_and_feeds,
 )
 from agentic_emailer.topics.moderator import moderate_custom_topic
@@ -24,6 +25,7 @@ __all__ = [
     "is_profile_due",
     "list_starter_topics_by_category",
     "lookback_hours_for_cadence",
+    "merge_feed_configs",
     "moderate_custom_topic",
     "resolve_profile_topics_and_feeds",
     "sanitize_subject_prefix",

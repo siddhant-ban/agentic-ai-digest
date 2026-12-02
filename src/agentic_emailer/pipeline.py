@@ -35,6 +35,7 @@ from agentic_emailer.delivery.smtp_sender import SmtpEmailSender
 from agentic_emailer.ingestion.rss import (
     fetch_rss_feeds,
     is_valid_http_url,
+    matches_feed_keywords,
     normalize_seen_urls,
     normalize_url,
     within_lookback,
@@ -69,6 +70,7 @@ from agentic_emailer.observability import (
 from agentic_emailer.topics import (
     is_profile_due,
     lookback_hours_for_cadence,
+    merge_feed_configs,
     resolve_profile_topics_and_feeds,
 )
 from agentic_emailer.web.tokens import create_unsubscribe_token
@@ -121,8 +123,13 @@ def _parse_rss_feeds(raw_feeds: Any) -> list[RssFeedConfig]:
         if not url:
             continue
         name = str(item.get("name") or url).strip()
+        kwargs: dict[str, Any] = {"name": name, "url": url}
+        if item.get("include_keywords") is not None:
+            kwargs["include_keywords"] = item.get("include_keywords")
+        if item.get("max_items") is not None:
+            kwargs["max_items"] = item.get("max_items")
         try:
-            feeds.append(RssFeedConfig(name=name, url=url))
+            feeds.append(RssFeedConfig(**kwargs))
         except Exception as exc:
             logger.warning("Skipping invalid RSS feed entry %r: %s", item, exc)
     return feeds
@@ -463,13 +470,24 @@ def filter_clusters_for_recipient(
     feed_url_to_source: dict[str, str] | None = None,
 ) -> list[StoryCluster]:
     """Select clusters whose articles match the recipient's lookback window, feeds, or topics."""
-    feed_names = {f.name.strip().lower() for f in profile.rss_feeds}
-    if feed_url_to_source:
-        for feed in profile.rss_feeds:
+    source_rules: dict[str, RssFeedConfig] = {}
+
+    def _register_rule(source_key: str, feed: RssFeedConfig) -> None:
+        if not source_key:
+            return
+        existing_rule = source_rules.get(source_key)
+        source_rules[source_key] = (
+            feed if existing_rule is None else merge_feed_configs(existing_rule, feed)
+        )
+
+    for feed in profile.rss_feeds:
+        _register_rule(feed.name.strip().lower(), feed)
+        if feed_url_to_source:
             pooled_source = feed_url_to_source.get(normalize_url(feed.url))
             if pooled_source:
-                feed_names.add(pooled_source.strip().lower())
+                _register_rule(pooled_source.strip().lower(), feed)
 
+    per_source_counts: dict[str, int] = {}
     selected: list[StoryCluster] = []
     for cluster in clusters:
         in_window = [
@@ -481,14 +499,30 @@ def filter_clusters_for_recipient(
             continue
 
         matched = False
+        matched_source_key: str | None = None
         for article in in_window:
-            if article.source.strip().lower() in feed_names:
-                matched = True
-                break
+            source_key = article.source.strip().lower()
+            feed_rule = source_rules.get(source_key)
+            if feed_rule is not None:
+                if (
+                    feed_rule.max_items is not None
+                    and per_source_counts.get(source_key, 0) >= feed_rule.max_items
+                ):
+                    continue
+                if matches_feed_keywords(
+                    article.title, article.snippet, feed_rule.include_keywords
+                ):
+                    matched = True
+                    matched_source_key = source_key
+                    break
             if _article_matches_topics(article, profile.topics):
                 matched = True
                 break
         if matched:
+            if matched_source_key is not None:
+                per_source_counts[matched_source_key] = (
+                    per_source_counts.get(matched_source_key, 0) + 1
+                )
             if len(in_window) == len(cluster.articles):
                 selected.append(cluster)
             else:
@@ -1217,6 +1251,7 @@ async def run_digest_pipeline(
             # Stage 2: Resolve & pool unique RSS feeds and target topics across due recipients
             resolved_by_profile: dict[str, tuple[list[str], list[RssFeedConfig]]] = {}
             pooled_feeds: list[RssFeedConfig] = []
+            pooled_index_by_url: dict[str, int] = {}
             feed_url_to_source: dict[str, str] = {}
             pooled_topics: list[str] = []
             seen_topics_lower: set[str] = set()
@@ -1231,9 +1266,15 @@ async def run_digest_pipeline(
                         pooled_topics.append(topic.strip())
                 for feed in prof_feeds:
                     norm_feed_url = normalize_url(feed.url)
-                    if norm_feed_url not in feed_url_to_source:
+                    existing_idx = pooled_index_by_url.get(norm_feed_url)
+                    if existing_idx is None:
+                        pooled_index_by_url[norm_feed_url] = len(pooled_feeds)
                         feed_url_to_source[norm_feed_url] = feed.name
                         pooled_feeds.append(feed)
+                    else:
+                        pooled_feeds[existing_idx] = merge_feed_configs(
+                            pooled_feeds[existing_idx], feed
+                        )
 
             max_lookback = max((_effective_lookback_hours(p) for p in active_profiles), default=36)
             max_per_feed = int(global_config.get("max_articles_per_source") or 15)
