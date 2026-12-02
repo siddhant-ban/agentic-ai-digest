@@ -18,16 +18,25 @@
   - `eval-full.yml`: Manual (`workflow_dispatch`) and release-tag (`v*`) LLM-as-judge eval gate using `GEMINI_API_KEY` secret, publishing Markdown scorecards to `$GITHUB_STEP_SUMMARY` and uploading artifacts.
 - **Verification Policy (`AGENTS.md`):** Eval-first — zero mock-LLM unit tests. Keep `tests/` restricted to fast (<2s), pure deterministic invariants and validate agent quality via `evals/` + live `--dry-run`.
 - **Secrets (never commit):** `gemini_api_key.txt`, `smtp_password.txt`, `config.json`, `recipients.json`, `infra/terraform/terraform.tfvars`, `.local_memory/`.
-- **Last updated:** 2026-11-27
+- **Last updated:** 2026-12-01
 
 ## Active focus
 
-- `v1.0` Milestone 4 complete locally (OpenTelemetry Cloud Trace + trace-correlated JSON logging, `inspect-runs` CLI, `eval-full.yml` CI gate, 3-way measured eval benchmark, portfolio `docs/ARCHITECTURE.md` and `README.md`).
+- Upgraded all GitHub Actions workflows (`ci.yml`, `deploy.yml`, `eval-full.yml`) from Node.js 20 to Node.js 24-compatible action versions (`fix/gha-node24-upgrade`).
 - Next human step: run one-time GCP bootstrap (`docs/GCP_BOOTSTRAP.md`) and verify live Cloud Run Job execution, Cloud Trace waterfall, Cloud Logging JSON correlation, and `agentic-emailer inspect-runs --backend firestore`.
 
 ## Change log
 
 Newest entries first.
+
+---
+
+### 2026-12-01 — Upgrade GitHub Actions workflows to Node 24
+
+- **Commit:** `46f3cfc`
+- **Summary:** Upgraded all GitHub Actions references in `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, and `.github/workflows/eval-full.yml` to Node.js 24-compatible versions (`actions/checkout@v7`, `astral-sh/setup-uv@v10.4.0`, `actions/setup-python@v6`, `hashicorp/setup-terraform@v4`, `google-github-actions/auth@v3`, `google-github-actions/setup-gcloud@v3`, `actions/upload-artifact@v7`) to resolve the GitHub Actions Node.js 20 deprecation.
+- **Files:** `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, `.github/workflows/eval-full.yml`, `docs/AGENTIC_WORKFLOW.md`
+- **Context:** `astral-sh/setup-uv` stopped publishing moving major tags in `v8+`, so it is pinned to the full semver tag `@v10.4.0`. Historical tag references in `docs/GITHUB_ACTIONS_CONTEXT.md` and `docs/plans/milestone-3-gcp-terraform-and-cicd.md` were left untouched.
 
 ---
 
