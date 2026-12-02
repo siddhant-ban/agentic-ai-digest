@@ -85,6 +85,11 @@
           <button type="submit" class="btn">Sign In Locally</button>
         </form>
       {% endif %}
+
+      <p class="help-text mt-xs">
+        For users {{ min_age_years }}+. Free service &mdash; no payment or auto-renewing charges.
+        See <a href="/legal#privacy">Privacy</a> &amp; <a href="/legal#terms">Terms</a>.
+      </p>
     {% endif %}
   </div>
 </section>
@@ -113,7 +118,20 @@
       <input id="wl-notes" name="notes" type="text" maxlength="200" placeholder="e.g. AI agents, semiconductors, macro">
     </div>
     <div>
+      <label class="checkbox-inline">
+        <input type="checkbox" name="age_confirmed" value="1" required>
+        <span>
+          I confirm I am at least {{ min_age_years }} years old and agree to the
+          <a href="/legal#terms">Terms</a> and <a href="/legal#privacy">Privacy Policy</a>.
+        </span>
+      </label>
+    </div>
+    <div>
       <button type="submit" class="btn">Join Waitlist</button>
+      <p class="help-text">
+        Free waitlist &mdash; no payment or auto-renewing charges. We will only email you if a
+        spot opens; opt out anytime.
+      </p>
     </div>
   </form>
 </section>

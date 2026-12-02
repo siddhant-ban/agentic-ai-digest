@@ -13,6 +13,93 @@ STARTER_CATEGORIES: tuple[TopicCategory, ...] = (
     "World/Policy",
 )
 
+# Bilingual (EN + FR) keyword sets for deterministic filtering of broad court/legal feeds
+CANADIAN_IP_KEYWORDS: tuple[str, ...] = (
+    # Core statutory IP (EN + FR)
+    "patent",
+    "trademark",
+    "trade-mark",
+    "copyright",
+    "industrial design",
+    "intellectual property",
+    "ip",
+    "brevet",
+    "marque de commerce",
+    "droit d'auteur",
+    "propriété intellectuelle",
+    "dessin industriel",
+    # Commercial IP, trade secrets & passing off
+    "trade secret",
+    "secret commercial",
+    "passing off",
+    "confidential information",
+    "breach of confidence",
+    "ip licensing",
+    # Tribunals, regulators & IP associations
+    "cipo",
+    "tmob",
+    "ipic",
+    "wipo",
+    "copyright board",
+    "patent appeal board",
+    "commissioner of patents",
+    "socan",
+    # Pharma / life sciences IP
+    "pm(noc)",
+    "patented medicines",
+    "noc regulations",
+    "biosimilar",
+    "data protection",
+    # Domain names & anti-counterfeiting
+    "cira",
+    "cdrp",
+    "udrp",
+    "domain name",
+    "anti-counterfeit",
+    "counterfeit",
+    "border enforcement",
+    # Statutory & litigation doctrine + annual reports
+    "patent act",
+    "trademarks act",
+    "copyright act",
+    "infringement",
+    "obviousness",
+    "anticipation",
+    "expungement",
+    "s. 45",
+    "fair dealing",
+    "resale right",
+    "ip canada report",
+)
+
+CANADIAN_IP_AND_AI_POLICY_KEYWORDS: tuple[str, ...] = CANADIAN_IP_KEYWORDS + (
+    "ai training",
+    "generative ai",
+    "artificial intelligence",
+    "data privacy",
+    "pipeda",
+    "ai sovereignty",
+    "text and data mining",
+)
+
+LSO_KEYWORDS: tuple[str, ...] = (
+    "law society of ontario",
+    "lso",
+    "bencher",
+    "convocation",
+    "cpd",
+    "continuing professional development",
+    "rules of professional conduct",
+    "annual report",
+    "ontario bar",
+    "licensing process",
+    "law society tribunal",
+    "rules of civil procedure",
+    "practice direction",
+)
+
+CANADIAN_IP_AND_LSO_KEYWORDS: tuple[str, ...] = CANADIAN_IP_KEYWORDS + LSO_KEYWORDS
+
 STARTER_TOPICS: tuple[StarterTopic, ...] = (
     # AI/Tech (3)
     StarterTopic(
@@ -172,7 +259,7 @@ STARTER_TOPICS: tuple[StarterTopic, ...] = (
             ),
         ],
     ),
-    # World/Policy (2)
+    # World/Policy (3)
     StarterTopic(
         id="tech-regulation-ai-policy",
         name="Tech Regulation & AI Policy",
@@ -199,9 +286,224 @@ STARTER_TOPICS: tuple[StarterTopic, ...] = (
             ),
         ],
     ),
+    StarterTopic(
+        id="ontario-canadian-ip-law",
+        name="Ontario & Canadian IP Law",
+        category="World/Policy",
+        description=(
+            "Canadian & Ontario IP judgments (SCC, FC, FCA, ONCA, ONSC, TMOB, PAB, "
+            "Copyright Board), CIPO/LSO updates & annual reports, plus key US/EU IP developments."
+        ),
+        search_topic="Ontario and Canadian IP law (patents, trademarks, copyright)",
+        default_feeds=[
+            # Tier 1: Federal IP Tribunals (100% IP — unfiltered)
+            RssFeedConfig(
+                name="CanLII Trademarks Opposition Board (TMOB)",
+                url="https://www.canlii.org/en/ca/tmob/rss_new.xml",
+                max_items=4,
+            ),
+            RssFeedConfig(
+                name="CanLII Commissioner of Patents (PAB)",
+                url="https://www.canlii.org/en/ca/cacp/rss_new.xml",
+                max_items=4,
+            ),
+            RssFeedConfig(
+                name="CanLII Copyright Board of Canada",
+                url="https://www.canlii.org/en/ca/cb/rss_new.xml",
+                max_items=4,
+            ),
+            # Tier 1: Primary Appellate & Trial Courts (strict EN + FR IP keyword filter)
+            RssFeedConfig(
+                name="CanLII Supreme Court of Canada",
+                url="https://www.canlii.org/en/ca/scc/rss_new.xml",
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=5,
+            ),
+            RssFeedConfig(
+                name="CanLII Federal Court of Appeal",
+                url="https://www.canlii.org/en/ca/fca/rss_new.xml",
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=5,
+            ),
+            RssFeedConfig(
+                name="CanLII Federal Court",
+                url="https://www.canlii.org/en/ca/fct/rss_new.xml",
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=6,
+            ),
+            RssFeedConfig(
+                name="CanLII Court of Appeal for Ontario (ONCA)",
+                url="https://www.canlii.org/en/on/onca/rss_new.xml",
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=5,
+            ),
+            RssFeedConfig(
+                name="CanLII Ontario Superior Court (ONSC)",
+                url="https://www.canlii.org/en/on/onsc/rss_new.xml",
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=5,
+            ),
+            # Tier 2: Official Regulators, Societies, Annual Reports & Firm Bulletins
+            RssFeedConfig(
+                name="ISED / CIPO Official News (Canada.ca)",
+                url=(
+                    "https://api.io.canada.ca/io-server/gc/news/en/v2"
+                    "?dept=departmentofindustry&sort=publishedDate&orderBy=desc"
+                    "&pick=20&format=atom&atomtitle=ISED"
+                ),
+                include_keywords=list(CANADIAN_IP_AND_AI_POLICY_KEYWORDS),
+                max_items=3,
+            ),
+            RssFeedConfig(
+                name="Law Society of Ontario (LSO) News & Reports",
+                url=(
+                    "https://news.google.com/rss/search?q="
+                    "%28%22Law+Society+of+Ontario%22+OR+site%3Also.ca%29+"
+                    "%28%22annual+report%22+OR+bencher+OR+CPD+OR+practice+"
+                    "OR+%22rules+of+professional+conduct%22+OR+licensing%29"
+                    "&hl=en-CA&gl=CA&ceid=CA:en"
+                ),
+                include_keywords=list(LSO_KEYWORDS),
+                max_items=3,
+            ),
+            RssFeedConfig(
+                name="CIPO, Copyright Board & IPIC Reports",
+                url=(
+                    "https://news.google.com/rss/search?q="
+                    "%28%22Canadian+Intellectual+Property+Office%22+OR+CIPO+"
+                    "OR+%22IP+Canada+Report%22+OR+%22Copyright+Board+of+Canada%22+"
+                    "OR+%22Intellectual+Property+Institute+of+Canada%22+OR+IPIC%29+"
+                    "%28patent+OR+trademark+OR+copyright+OR+%22industrial+design%22+"
+                    "OR+%22annual+report%22+OR+%22practice+notice%22%29"
+                    "&hl=en-CA&gl=CA&ceid=CA:en"
+                ),
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=3,
+            ),
+            RssFeedConfig(
+                name="Canadian IP Law Firm Bulletins",
+                url=(
+                    "https://news.google.com/rss/search?q="
+                    "%28site%3Asmartbiggar.ca+OR+site%3Agowlingwlg.com+OR+site%3Atorys.com+"
+                    "OR+site%3Ablakes.com+OR+site%3Amccarthy.ca+OR+site%3Aosler.com%29+"
+                    "%28patent+OR+trademark+OR+copyright+OR+%22trade+secret%22+"
+                    "OR+%22industrial+design%22+OR+%22passing+off%22+OR+CIPO+"
+                    "OR+TMOB+OR+%22PM%28NOC%29%22%29"
+                    "&hl=en-CA&gl=CA&ceid=CA:en"
+                ),
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=4,
+            ),
+            RssFeedConfig(
+                name="Ontario & Federal Courts IP News",
+                url=(
+                    "https://news.google.com/rss/search?q="
+                    "%28%22Ontario+Court+of+Appeal%22+OR+%22Ontario+Superior+Court%22+"
+                    "OR+%22Federal+Court+of+Canada%22+OR+%22Federal+Court+of+Appeal%22+"
+                    "OR+%22Supreme+Court+of+Canada%22%29+"
+                    "%28patent+OR+trademark+OR+copyright+OR+%22trade+secret%22+"
+                    "OR+%22passing+off%22+OR+%22intellectual+property%22%29"
+                    "&hl=en-CA&gl=CA&ceid=CA:en"
+                ),
+                include_keywords=list(CANADIAN_IP_KEYWORDS),
+                max_items=3,
+            ),
+            # Tier 3: Verifiable Canadian IP Commentary & Legal Media
+            RssFeedConfig(
+                name="IPPractice.ca (Canadian IP Tracker)",
+                url="https://www.ippractice.ca/feed/",
+                max_items=5,
+            ),
+            RssFeedConfig(
+                name="Barry Sookman (Canadian IP & AI Law)",
+                url="https://barrysookman.com/feed/",
+                max_items=4,
+            ),
+            RssFeedConfig(
+                name="Excess Copyright (Howard Knopf)",
+                url="https://excesscopyright.blogspot.com/feeds/posts/default",
+                max_items=3,
+            ),
+            RssFeedConfig(
+                name="IPilogue (Osgoode Hall Law School)",
+                url="https://www.yorku.ca/osgoode/iposgoode/feed/",
+                max_items=3,
+            ),
+            RssFeedConfig(
+                name="Michael Geist (Copyright & Digital Policy)",
+                url="https://www.michaelgeist.ca/feed/",
+                include_keywords=list(CANADIAN_IP_AND_AI_POLICY_KEYWORDS),
+                max_items=2,
+            ),
+            RssFeedConfig(
+                name="Slaw.ca (Canadian Legal Commentary)",
+                url="https://www.slaw.ca/feed/",
+                include_keywords=list(CANADIAN_IP_AND_LSO_KEYWORDS),
+                max_items=3,
+            ),
+            RssFeedConfig(
+                name="Law Times (Ontario Legal News)",
+                url="https://www.lawtimesnews.com/rss",
+                include_keywords=list(CANADIAN_IP_AND_LSO_KEYWORDS),
+                max_items=2,
+            ),
+            RssFeedConfig(
+                name="Canadian Lawyer Magazine",
+                url="https://www.canadianlawyermag.com/rss",
+                include_keywords=list(CANADIAN_IP_AND_LSO_KEYWORDS),
+                max_items=2,
+            ),
+            # Tier 4: Selective Cross-Border US/EU/International IP (strictly capped)
+            RssFeedConfig(
+                name="WIPO Press Releases & Reports",
+                url="https://www.wipo.int/pressroom/en/rss.xml",
+                max_items=2,
+            ),
+            RssFeedConfig(
+                name="Patently-O (US Patent Law)",
+                url="https://patentlyo.com/feed",
+                max_items=2,
+            ),
+            RssFeedConfig(
+                name="The IPKat (EU/UK & Global IP)",
+                url="https://feeds.feedburner.com/theipkat",
+                max_items=2,
+            ),
+        ],
+    ),
 )
 
 STARTER_TOPICS_BY_ID: dict[str, StarterTopic] = {topic.id: topic for topic in STARTER_TOPICS}
+
+
+def merge_feed_configs(existing: RssFeedConfig, incoming: RssFeedConfig) -> RssFeedConfig:
+    """Merge two RssFeedConfigs sharing a URL into their least-restrictive union.
+
+    - If either config is unfiltered (`include_keywords == []`), the merged fetch is unfiltered.
+    - Otherwise, `include_keywords` is the case-insensitive deduplicated union of both lists.
+    - If either config has `max_items is None`, the merged cap is `None`; else the larger cap.
+    """
+    if not existing.include_keywords or not incoming.include_keywords:
+        merged_keywords: list[str] = []
+    else:
+        merged_keywords = list(existing.include_keywords)
+        seen_kw = {kw.lower() for kw in merged_keywords}
+        for kw in incoming.include_keywords:
+            if kw.lower() not in seen_kw:
+                seen_kw.add(kw.lower())
+                merged_keywords.append(kw)
+
+    if existing.max_items is None or incoming.max_items is None:
+        merged_max: int | None = None
+    else:
+        merged_max = max(existing.max_items, incoming.max_items)
+
+    return existing.model_copy(
+        update={
+            "include_keywords": merged_keywords,
+            "max_items": merged_max,
+        }
+    )
 
 
 def list_starter_topics_by_category() -> dict[TopicCategory, list[StarterTopic]]:
@@ -223,7 +525,7 @@ def resolve_profile_topics_and_feeds(
     resolved_topics: list[str] = []
     seen_topics_lower: set[str] = set()
     resolved_feeds: list[RssFeedConfig] = []
-    seen_feed_urls: set[str] = set()
+    feed_index_by_url: dict[str, int] = {}
 
     def _add_topic(raw: str) -> None:
         cleaned = raw.strip()
@@ -234,9 +536,14 @@ def resolve_profile_topics_and_feeds(
 
     def _add_feed(feed: RssFeedConfig) -> None:
         norm = normalize_url(feed.url)
-        if norm not in seen_feed_urls:
-            seen_feed_urls.add(norm)
+        existing_idx = feed_index_by_url.get(norm)
+        if existing_idx is None:
+            feed_index_by_url[norm] = len(resolved_feeds)
             resolved_feeds.append(feed)
+        else:
+            resolved_feeds[existing_idx] = merge_feed_configs(
+                resolved_feeds[existing_idx], feed
+            )
 
     for topic_id in profile.starter_topic_ids:
         starter = STARTER_TOPICS_BY_ID.get(topic_id.strip())

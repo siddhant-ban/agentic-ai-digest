@@ -143,3 +143,44 @@ variable "max_welcome_digests_per_day" {
     error_message = "max_welcome_digests_per_day must be a whole number of at least 0."
   }
 }
+
+variable "min_age_years" {
+  description = "Minimum user age required to activate a subscriber profile or join the waitlist."
+  type        = number
+  default     = 16
+
+  validation {
+    condition     = var.min_age_years >= 13 && var.min_age_years <= 21 && floor(var.min_age_years) == var.min_age_years
+    error_message = "min_age_years must be a whole number between 13 and 21."
+  }
+}
+
+variable "sender_postal_address" {
+  description = "Optional physical mailing address (e.g., PO Box or CMRA) displayed in email footers and /legal#dmca."
+  type        = string
+  default     = ""
+}
+
+variable "operator_name" {
+  description = "Display name of the operator shown on the /legal privacy, terms, and DMCA policy page."
+  type        = string
+  default     = "Agentic News Digest"
+}
+
+variable "dmca_agent_name" {
+  description = "Optional Designated Copyright Agent name displayed on /legal#dmca (defaults to operator_name)."
+  type        = string
+  default     = ""
+}
+
+variable "dmca_agent_email" {
+  description = "Optional Designated Copyright Agent email displayed on /legal#dmca (falls back to smtp_sender)."
+  type        = string
+  default     = ""
+}
+
+variable "blocked_feed_domains" {
+  description = "Comma-separated list of publisher domains excluded from RSS ingestion and custom feed additions."
+  type        = string
+  default     = ""
+}

@@ -17,7 +17,13 @@ from agentic_emailer.agents.synthesis_agent import build_synthesis_prompt
 from agentic_emailer.budget import RunBudgetTracker
 from agentic_emailer.delivery.renderer import render_html, render_plain_text
 from agentic_emailer.delivery.smtp_sender import sanitize_extra_headers
-from agentic_emailer.ingestion.rss import is_valid_http_url, make_article_id, normalize_url
+from agentic_emailer.ingestion.rss import (
+    _parse_feed_entries,
+    is_valid_http_url,
+    make_article_id,
+    matches_feed_keywords,
+    normalize_url,
+)
 from agentic_emailer.memory.local_json import LocalJsonMemoryStore
 from agentic_emailer.models import (
     Citation,
@@ -30,12 +36,15 @@ from agentic_emailer.models import (
     StoryCluster,
     WaitlistEntry,
 )
+from agentic_emailer.pipeline import filter_clusters_for_recipient
 from agentic_emailer.topics import (
     STARTER_CATEGORIES,
     STARTER_TOPICS,
+    STARTER_TOPICS_BY_ID,
     is_profile_due,
     list_starter_topics_by_category,
     lookback_hours_for_cadence,
+    merge_feed_configs,
     resolve_profile_topics_and_feeds,
     sanitize_subject_prefix,
     sanitize_topic_for_prompt,
@@ -80,9 +89,9 @@ def _make_article(url: str, title: str, *, topic: str = "AI") -> RawArticle:
 
 
 def test_starter_catalog_and_profile_resolution() -> None:
-    assert len(STARTER_TOPICS) == 14
+    assert len(STARTER_TOPICS) == 15
     ids = [t.id for t in STARTER_TOPICS]
-    assert len(set(ids)) == 14
+    assert len(set(ids)) == 15
 
     grouped = list_starter_topics_by_category()
     assert tuple(grouped.keys()) == STARTER_CATEGORIES
@@ -90,8 +99,34 @@ def test_starter_catalog_and_profile_resolution() -> None:
 
     for topic in STARTER_TOPICS:
         assert topic.default_feeds, f"Starter topic {topic.id} must define default feeds"
+        assert validate_and_sanitize_topic(topic.search_topic)
         for feed in topic.default_feeds:
             assert is_valid_http_url(feed.url)
+
+    ip_topic = STARTER_TOPICS_BY_ID["ontario-canadian-ip-law"]
+    assert ip_topic.category == "World/Policy"
+    assert len(ip_topic.default_feeds) >= 20
+
+    # merge_feed_configs unions filters/caps into least-restrictive fetch config
+    filtered = RssFeedConfig(
+        name="Slaw",
+        url="https://www.slaw.ca/feed/",
+        include_keywords=["patent", "trademark"],
+        max_items=3,
+    )
+    filtered_b = RssFeedConfig(
+        name="Slaw B",
+        url="https://www.slaw.ca/feed/",
+        include_keywords=["trademark", "copyright"],
+        max_items=5,
+    )
+    unfiltered = RssFeedConfig(name="Slaw Custom", url="https://www.slaw.ca/feed/")
+    merged_kw = merge_feed_configs(filtered, filtered_b)
+    assert merged_kw.include_keywords == ["patent", "trademark", "copyright"]
+    assert merged_kw.max_items == 5
+    merged_open = merge_feed_configs(filtered, unfiltered)
+    assert merged_open.include_keywords == []
+    assert merged_open.max_items is None
 
     # Self-service profile resolves starter + custom + legacy topics/feeds without duplicates
     profile = RecipientProfile(
@@ -439,3 +474,144 @@ def test_local_dev_auth_blocked_on_cloud_run(monkeypatch: pytest.MonkeyPatch) ->
     assert verify_google_gis_csrf("tok123", "tok123") is True
     assert verify_google_gis_csrf("tok123", "other") is False
     assert verify_google_gis_csrf(None, "tok123") is False
+
+
+def test_rss_feed_keyword_filtering_and_max_items() -> None:
+    # Word-boundary safety: short acronyms must not match substrings inside unrelated words
+    assert not matches_feed_keywords(
+        "Padavala v. Canada (Citizenship and Immigration), 2026 FC 1478",
+        "Administrative law — Judicial review — Stay of removal",
+        ["ip", "ai", "patent", "trademark", "copyright"],
+    )
+    assert not matches_feed_keywords(
+        "R. v. Smith, 2026 ONCA 101",
+        "Criminal law — Bail review and claim of delay",
+        ["ip", "ai"],
+    )
+    assert matches_feed_keywords(
+        "Clare v. Meta Platforms, Inc., 2026 FC 1457",
+        "Canadian IP litigation over AI training data",
+        ["ip", "patent"],
+    )
+    # Prefix & bilingual (FR) stem matching + statutory punctuation
+    assert matches_feed_keywords(
+        "Pharmaceutical patentability under PM(NOC) regulations",
+        "Obviousness analysis",
+        ["patent"],
+    )
+    assert matches_feed_keywords(
+        "Société c. Exemple, 2026 CAF 12",
+        "Propriété intellectuelle — Brevet et droit d'auteur",
+        ["brevet", "droit d'auteur"],
+    )
+    assert matches_feed_keywords(
+        "Opposition ruling under s. 45",
+        "Trademarks Act",
+        ["s. 45"],
+    )
+    assert not matches_feed_keywords(
+        "Tax ruling under s. 450",
+        "Income Tax Act",
+        ["s. 45"],
+    )
+
+    # Filtering runs BEFORE max_per_feed truncation so broad court feeds don't starve IP rulings,
+    # and PDF release links are preserved with title/snippet/URL.
+    now_iso = datetime.now(UTC).isoformat()
+    entries = [
+        {
+            "title": f"Applicant {i} v. Canada (Citizenship and Immigration), 2026 FC {1000 + i}",
+            "link": f"https://www.canlii.org/en/ca/fct/doc/2026/2026fc{1000 + i}/index.html",
+            "published": now_iso,
+            "summary": "Administrative law — Immigration judicial review.",
+        }
+        for i in range(20)
+    ] + [
+        {
+            "title": "PharmaCo v. GenericCo, 2026 FC 2001",
+            "link": "https://www.canlii.org/en/ca/fct/doc/2026/2026fc2001/index.html",
+            "published": now_iso,
+            "summary": "Intellectual property — Patents — PM(NOC) infringement action.",
+        },
+        {
+            "title": "Law Society of Ontario Annual Report 2026 (PDF)",
+            "link": "https://lso.ca/reports/annual-report-2026.pdf",
+            "published": now_iso,
+            "summary": "Annual report covering Ontario licensing, CPD, and practice updates.",
+        },
+    ]
+
+    parsed = _parse_feed_entries(
+        entries,
+        "CanLII Federal Court",
+        lookback_hours=180,
+        max_per_feed=5,
+        include_keywords=["patent", "annual report"],
+    )
+    assert len(parsed) == 2
+    assert parsed[0].title == "PharmaCo v. GenericCo, 2026 FC 2001"
+    assert parsed[1].url == "https://lso.ca/reports/annual-report-2026.pdf"
+
+
+def test_filter_clusters_enforces_per_recipient_feed_keywords_and_caps() -> None:
+    now = datetime.now(UTC)
+
+    def _cluster(idx: int, title: str, snippet: str, source: str) -> StoryCluster:
+        url = f"https://example.com/court/{idx}"
+        canon = normalize_url(url)
+        art = RawArticle(
+            article_id=make_article_id(canon),
+            canonical_url=canon,
+            url=url,
+            title=title,
+            source=source,
+            published_at=now,
+            snippet=snippet,
+        )
+        return StoryCluster(
+            cluster_id=f"c-{idx}",
+            canonical_title=title,
+            topic="General",
+            articles=[art],
+        )
+
+    pooled_clusters = [
+        _cluster(1, "Immigration Ruling 1", "Citizenship and Immigration review", "Shared Court"),
+        _cluster(2, "Patent Ruling 1", "Patent infringement at Federal Court", "Shared Court"),
+        _cluster(3, "Patent Ruling 2", "Patent obviousness appeal", "Shared Court"),
+        _cluster(4, "Patent Ruling 3", "Patent damages assessment", "Shared Court"),
+    ]
+    feed_url = "https://www.canlii.org/en/ca/fct/rss_new.xml"
+    url_map = {normalize_url(feed_url): "Shared Court"}
+
+    ip_profile = RecipientProfile(
+        id="ip-lawyer",
+        email_address="ip@example.com",
+        topics=["Ontario and Canadian IP law (patents, trademarks, copyright)"],
+        rss_feeds=[
+            RssFeedConfig(
+                name="CanLII FC",
+                url=feed_url,
+                include_keywords=["patent"],
+                max_items=2,
+            )
+        ],
+        lookback_hours=180,
+    )
+    general_profile = RecipientProfile(
+        id="general-lawyer",
+        email_address="gen@example.com",
+        topics=["Canadian administrative law"],
+        rss_feeds=[RssFeedConfig(name="CanLII FC Unfiltered", url=feed_url)],
+        lookback_hours=180,
+    )
+
+    ip_selected = filter_clusters_for_recipient(
+        pooled_clusters, ip_profile, feed_url_to_source=url_map
+    )
+    assert [c.canonical_title for c in ip_selected] == ["Patent Ruling 1", "Patent Ruling 2"]
+
+    gen_selected = filter_clusters_for_recipient(
+        pooled_clusters, general_profile, feed_url_to_source=url_map
+    )
+    assert len(gen_selected) == 4
