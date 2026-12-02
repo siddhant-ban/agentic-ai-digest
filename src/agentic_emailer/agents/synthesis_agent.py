@@ -42,6 +42,16 @@ NON-NEGOTIABLE GROUNDING & QUALITY RULES:
    - Each highlight's `why_it_matters`: 1-2 concrete sentences explaining practical impact
      grounded in the article's facts (no vague clichés).
    - `notable_trends`: 0-3 short, grounded cross-cutting patterns observed in the input corpus.
+8. LEGAL, JUDICIAL & REGULATORY PRECISION (when applicable):
+   - When summarizing court judgments, tribunal decisions, regulatory practice notices, or
+     institutional/society annual reports (including PDF or HTML releases), preserve the exact
+     court/tribunal/organization name, neutral case citation (e.g. `2026 FC 1457`,
+     `2026 ONCA 882`) if stated in the source, the specific IP or legal domain involved, and
+     the concrete practitioner takeaway in `summary` and `why_it_matters`.
+   - Never fabricate citations, docket numbers, or statutory sections not present in the source.
+   - When the recipient's target topic is jurisdiction-specific (e.g. Ontario/Canadian IP law),
+     prioritize primary domestic rulings and regulatory updates ahead of secondary cross-border
+     commentary.
 """
 
 

@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     local_dev_auth: bool = False
     admin_emails: str = ""
     max_active_profiles: int = Field(default=25, ge=1, le=1000)
-    max_starter_topics_per_user: int = Field(default=10, ge=1, le=14)
+    max_starter_topics_per_user: int = Field(default=10, ge=1, le=50)
     max_custom_topics_per_user: int = Field(default=5, ge=0, le=20)
     max_custom_feeds_per_user: int = Field(default=5, ge=0, le=20)
     max_welcome_digests_per_day: int = Field(default=10, ge=0, le=100)
