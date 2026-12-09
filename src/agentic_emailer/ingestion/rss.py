@@ -32,6 +32,7 @@ TRACKING_QUERY_KEYS = frozenset(
         "mc_cid",
         "mc_eid",
         "igshid",
+        "msockid",
     }
 )
 MAX_RSS_BYTES = 5_242_880  # 5 MiB cap for RSS/Atom XML documents

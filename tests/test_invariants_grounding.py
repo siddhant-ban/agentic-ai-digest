@@ -23,7 +23,7 @@ def _make_article(url: str, title: str = "Test Article", source: str = "Test Sou
 def test_url_normalization_strips_tracking_and_dedups_id() -> None:
     url_a = (
         "HTTPS://Example.COM:443/news/launch/?utm_source=newsletter&utm_medium=email"
-        "&fbclid=abc123&gclid=xyz&ref=homepage&id=42#top"
+        "&fbclid=abc123&gclid=xyz&msockid=1b5f5e9f80306d24&ref=homepage&id=42#top"
     )
     url_b = "https://example.com/news/launch?id=42&source=rss"
 

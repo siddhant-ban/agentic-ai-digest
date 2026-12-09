@@ -9,7 +9,7 @@ description = "Multi-agent news digest pipeline built with Google ADK, Gemini, a
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "duckduckgo-search>=7.0.0",
+    "ddgs>=9.0.0",
     "fastapi>=0.115.0",
     "feedparser>=6.0.0",
     "google-adk>=1.0.0",

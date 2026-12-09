@@ -430,22 +430,32 @@ def _significant_topic_words(topic: str) -> list[str]:
     return words
 
 
-def _article_matches_topics(article: RawArticle, topics: list[str]) -> bool:
+def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    return float(sum(a * b for a, b in zip(vec_a, vec_b, strict=True)))
+
+
+def _article_matches_topics(
+    article: RawArticle,
+    topics: list[str],
+    *,
+    article_embedding: list[float] | None = None,
+    topic_embeddings: dict[str, list[float]] | None = None,
+    similarity_threshold: float = 0.62,
+) -> bool:
     if not topics:
         return True
-    topic_set = {t.strip().lower() for t in topics if t.strip()}
-    if any(hint.strip().lower() in topic_set for hint in article.topic_hints):
-        return True
 
+    # Match strictly against actual article content (never article.source or topic_hints)
     haystack = " ".join(
         part.lower()
         for part in (
             article.title,
             article.snippet,
             (article.full_text or "")[:600],
-            article.source,
-            " ".join(article.topic_hints),
         )
+        if part
     )
     haystack_tokens = _tokenize_text(haystack)
 
@@ -456,12 +466,18 @@ def _article_matches_topics(article: RawArticle, topics: list[str]) -> bool:
         if topic_lower in haystack:
             return True
         sig_words = _significant_topic_words(topic_lower)
-        if not sig_words:
-            continue
-        hits = sum(1 for word in sig_words if word in haystack_tokens)
-        required = 1 if len(sig_words) == 1 else max(2, (len(sig_words) + 1) // 2)
-        if hits >= required:
-            return True
+        if sig_words:
+            hits = sum(1 for word in sig_words if word in haystack_tokens)
+            required = 1 if len(sig_words) == 1 else max(2, (len(sig_words) + 1) // 2)
+            if hits >= required:
+                return True
+        if article_embedding and topic_embeddings:
+            topic_emb = topic_embeddings.get(topic_lower)
+            if (
+                topic_emb
+                and _cosine_similarity(article_embedding, topic_emb) >= similarity_threshold
+            ):
+                return True
     return False
 
 
@@ -470,6 +486,9 @@ def filter_clusters_for_recipient(
     profile: RecipientProfile,
     *,
     feed_url_to_source: dict[str, str] | None = None,
+    article_embeddings_by_id: dict[str, list[float]] | None = None,
+    topic_embeddings: dict[str, list[float]] | None = None,
+    topic_similarity_threshold: float = 0.62,
 ) -> list[StoryCluster]:
     """Select clusters whose articles match the recipient's lookback window, feeds, or topics."""
     source_rules: dict[str, RssFeedConfig] = {}
@@ -517,7 +536,20 @@ def filter_clusters_for_recipient(
                     matched = True
                     matched_source_key = source_key
                     break
-            if _article_matches_topics(article, profile.topics):
+            art_emb = (
+                article_embeddings_by_id.get(article.article_id)
+                if article_embeddings_by_id
+                else None
+            )
+            if not art_emb and cluster.embedding:
+                art_emb = cluster.embedding
+            if _article_matches_topics(
+                article,
+                profile.topics,
+                article_embedding=art_emb,
+                topic_embeddings=topic_embeddings,
+                similarity_threshold=topic_similarity_threshold,
+            ):
                 matched = True
                 break
         if matched:
@@ -605,7 +637,7 @@ async def run_editorial_loop(
     revision_feedback: str | None = None
     best_verified_draft: DigestDraft | None = None
     best_verified_verdict: CriticVerdict | None = None
-    best_verified_score: tuple[int, int] | None = None
+    best_verified_score: tuple[bool, int, int] | None = None
     last_draft: DigestDraft | None = None
     last_verdict: CriticVerdict | None = None
     revisions_used = 0
@@ -719,7 +751,7 @@ async def run_editorial_loop(
             )
             break
 
-        current_score = (verdict.faithfulness_score, verdict.relevance_score)
+        current_score = (verdict.approved, verdict.faithfulness_score, verdict.relevance_score)
         if best_verified_score is None or current_score >= best_verified_score:
             best_verified_draft = draft
             best_verified_verdict = verdict
@@ -786,7 +818,7 @@ async def run_editorial_loop(
                 profile.topics,
                 max_highlights=profile.max_highlights,
             )
-            if sanitized_check.passed and sanitized.highlights:
+            if sanitized_check.passed and (sanitized.highlights or not final_draft.highlights):
                 final_draft = sanitized
             else:
                 logger.warning(
@@ -1381,21 +1413,42 @@ async def run_digest_pipeline(
                 )
 
                 candidate_embeddings: list[list[float]] | None = None
+                article_embeddings_by_id: dict[str, list[float]] = {}
+                topic_embeddings: dict[str, list[float]] = {}
                 if not gather_only and coalesced_candidates:
                     try:
-                        embed_inputs = [
+                        article_embed_inputs = [
                             build_article_embedding_text(article)
                             for article in coalesced_candidates
                         ]
-                        candidate_embeddings = await embed_texts(
-                            embed_inputs, effective_settings, budget
+                        unique_topic_texts = [t.strip() for t in pooled_topics if t.strip()]
+                        combined_inputs = article_embed_inputs + unique_topic_texts
+                        combined_vectors = await embed_texts(
+                            combined_inputs, effective_settings, budget
                         )
+                        n_articles = len(coalesced_candidates)
+                        candidate_embeddings = combined_vectors[:n_articles]
+                        article_embeddings_by_id = {
+                            article.article_id: vec
+                            for article, vec in zip(
+                                coalesced_candidates, candidate_embeddings, strict=True
+                            )
+                        }
+                        topic_vectors = combined_vectors[n_articles:]
+                        topic_embeddings = {
+                            topic_text.lower(): vec
+                            for topic_text, vec in zip(
+                                unique_topic_texts, topic_vectors, strict=True
+                            )
+                        }
                     except Exception as exc:
                         logger.warning(
                             "Stage 4 embeddings failed (%s); falling back to singleton clusters",
                             exc,
                         )
                         candidate_embeddings = None
+                        article_embeddings_by_id = {}
+                        topic_embeddings = {}
 
                 cluster_span.set_attribute("candidate_count", len(coalesced_candidates))
                 cluster_span.set_attribute(
@@ -1476,6 +1529,9 @@ async def run_digest_pipeline(
                             recipient_all_clusters,
                             effective_profile,
                             feed_url_to_source=feed_url_to_source,
+                            article_embeddings_by_id=article_embeddings_by_id,
+                            topic_embeddings=topic_embeddings,
+                            topic_similarity_threshold=effective_settings.topic_similarity_threshold,
                         )
                         recipient_articles = [a for c in recipient_clusters for a in c.articles]
 

@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from google.adk.agents import LlmAgent
@@ -19,6 +20,7 @@ from agentic_emailer.ingestion.extractor import extract_article_text
 from agentic_emailer.ingestion.rss import normalize_seen_urls, normalize_url
 from agentic_emailer.ingestion.search import search_news
 from agentic_emailer.models import RawArticle
+from agentic_emailer.observability import get_tracer
 from agentic_emailer.topics.validation import sanitize_topic_for_prompt
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ ExtractFn = Callable[[str, int], Awaitable[str | None]]
 
 THIN_SNIPPET_CHAR_THRESHOLD = 180
 MIN_ARTICLES_PER_TOPIC = 3
+MAX_SEARCH_QUERY_WORDS = 10
 
 
 def _default_search_fn(
@@ -47,6 +50,7 @@ class ResearchSessionContext:
     lookback_hours: int
     budget: RunBudgetTracker
     seen_urls: set[str] = field(default_factory=set)
+    allowed_topics: list[str] = field(default_factory=list)
     search_fn: SearchFn = _default_search_fn
     extract_fn: ExtractFn = extract_article_text
     max_searches_for_batch: int | None = None
@@ -76,6 +80,65 @@ class ResearchSessionContext:
         return min(global_rem, batch_rem)
 
 
+def validate_search_tool_args(
+    query: str,
+    topic: str,
+    allowed_topics: Sequence[str] = (),
+) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    """Synchronously validate and canonicalize `search_web_news` arguments before budget spend."""
+    cleaned_query = " ".join(query.split()).strip()
+    cleaned_topic = " ".join(topic.split()).strip() if topic else ""
+    if not cleaned_query:
+        return (
+            None,
+            None,
+            {
+                "status": "invalid_query",
+                "query": query,
+                "topic": cleaned_topic,
+                "message": "Search query must not be blank.",
+            },
+        )
+
+    query_words = cleaned_query.split()
+    if len(query_words) > MAX_SEARCH_QUERY_WORDS:
+        return (
+            None,
+            None,
+            {
+                "status": "invalid_query",
+                "query": cleaned_query,
+                "topic": cleaned_topic,
+                "message": (
+                    f"Query too long ({len(query_words)} words; max {MAX_SEARCH_QUERY_WORDS}). "
+                    "Use one focused 3-6 word query for ONE topic; never combine topics."
+                ),
+            },
+        )
+
+    if allowed_topics:
+        topic_lookup = {t.strip().lower(): t.strip() for t in allowed_topics if t.strip()}
+        matched_topic = topic_lookup.get(cleaned_topic.lower())
+        if matched_topic is None:
+            return (
+                None,
+                None,
+                {
+                    "status": "invalid_topic",
+                    "query": cleaned_query,
+                    "topic": cleaned_topic,
+                    "allowed_topics": list(topic_lookup.values()),
+                    "message": (
+                        "Topic must match exactly ONE target topic from allowed_topics. "
+                        "Do not concatenate multiple topics into a single search call."
+                    ),
+                },
+            )
+        cleaned_topic = matched_topic
+
+    return cleaned_query, cleaned_topic, None
+
+
 def build_research_tools(ctx: ResearchSessionContext) -> list[Callable[..., Any]]:
     """Build ADK function tools bound to a specific ResearchSessionContext."""
 
@@ -89,17 +152,11 @@ def build_research_tools(ctx: ResearchSessionContext) -> list[Callable[..., Any]
         Returns:
             Compact JSON summary of newly discovered articles or budget status.
         """
-        cleaned_query = query.strip()
-        cleaned_topic = topic.strip() if topic else ""
-        if not cleaned_query:
-            return json.dumps(
-                {
-                    "status": "invalid_query",
-                    "query": query,
-                    "topic": cleaned_topic,
-                    "message": "Search query must not be blank.",
-                }
-            )
+        cleaned_query, cleaned_topic, error_payload = validate_search_tool_args(
+            query, topic, ctx.allowed_topics
+        )
+        if error_payload is not None or cleaned_query is None or cleaned_topic is None:
+            return json.dumps(error_payload or {"status": "invalid_query"})
 
         if (
             ctx.max_searches_for_batch is not None
@@ -130,43 +187,57 @@ def build_research_tools(ctx: ResearchSessionContext) -> list[Callable[..., Any]
             )
         ctx.batch_searches += 1
 
-        try:
-            found = await asyncio.to_thread(
-                ctx.search_fn,
-                cleaned_query,
-                ctx.lookback_hours,
-                8,
-                cleaned_topic or None,
-            )
-        except Exception as exc:
-            logger.warning("search_web_news tool failed for %r: %s", cleaned_query, exc)
-            return json.dumps(
-                {
-                    "status": "search_failed",
-                    "query": cleaned_query,
-                    "topic": cleaned_topic,
-                    "message": "Search provider temporarily unavailable.",
-                }
-            )
-        added_summaries: list[dict[str, Any]] = []
-        for article in found:
-            if ctx.is_seen(article):
-                continue
-            existing = ctx.articles.get(article.article_id)
-            if existing is None:
-                if cleaned_topic and cleaned_topic not in article.topic_hints:
-                    article.topic_hints.append(cleaned_topic)
-                ctx.articles[article.article_id] = article
-                added_summaries.append(
+        tracer = get_tracer()
+        with tracer.start_as_current_span("tool.search_web_news") as tool_span:
+            tool_span.set_attribute("search.query", cleaned_query)
+            tool_span.set_attribute("search.topic", cleaned_topic)
+            try:
+                found = await asyncio.to_thread(
+                    ctx.search_fn,
+                    cleaned_query,
+                    ctx.lookback_hours,
+                    8,
+                    cleaned_topic or None,
+                )
+            except Exception as exc:
+                tool_span.set_attribute("search.status", "search_failed")
+                logger.warning("search_web_news tool failed for %r: %s", cleaned_query, exc)
+                return json.dumps(
                     {
-                        "article_id": article.article_id,
-                        "title": article.title,
-                        "source": article.source,
-                        "snippet_len": len(article.snippet),
+                        "status": "search_failed",
+                        "query": cleaned_query,
+                        "topic": cleaned_topic,
+                        "message": "Search provider temporarily unavailable.",
                     }
                 )
-            elif cleaned_topic and cleaned_topic not in existing.topic_hints:
-                existing.topic_hints.append(cleaned_topic)
+
+            added_summaries: list[dict[str, Any]] = []
+            for article in found:
+                if ctx.is_seen(article):
+                    continue
+                existing = ctx.articles.get(article.article_id)
+                if existing is None:
+                    if cleaned_topic and cleaned_topic not in article.topic_hints:
+                        article.topic_hints.append(cleaned_topic)
+                    ctx.articles[article.article_id] = article
+                    added_summaries.append(
+                        {
+                            "article_id": article.article_id,
+                            "title": article.title,
+                            "source": article.source,
+                            "url": article.url,
+                            "published_at": (
+                                article.published_at.isoformat() if article.published_at else None
+                            ),
+                            "snippet_len": len(article.snippet),
+                        }
+                    )
+                elif cleaned_topic and cleaned_topic not in existing.topic_hints:
+                    existing.topic_hints.append(cleaned_topic)
+
+            tool_span.set_attribute("search.status", "ok")
+            tool_span.set_attribute("search.returned_count", len(found))
+            tool_span.set_attribute("search.new_articles_added", len(added_summaries))
 
         return json.dumps(
             {
@@ -279,6 +350,13 @@ STRICT OPERATING RULES:
   sparse coverage (fewer than {MIN_ARTICLES_PER_TOPIC} relevant articles in the inventory) or an
   obvious breaking-news gap. If all target topics already have at least {MIN_ARTICLES_PER_TOPIC}
   relevant articles with solid details, DO NOT call `search_web_news` at all.
+- QUERY HYGIENE:
+  - Issue ONE concise, focused 3-6 word query per uncovered topic (strictly <=
+    {MAX_SEARCH_QUERY_WORDS} words).
+  - NEVER combine multiple topics into a single `query` or concatenate multiple topics into `topic`.
+  - Pass ONE exact topic name copied from `<target_topics>` as the `topic` argument.
+  - NEVER guess or append year numbers (e.g. "2024", "2025") unless part of a specific product or
+    event name — the search tool already filters strictly by the lookback window.
 - SCRAPE DISCIPLINE: ONLY call `fetch_article_content(article_id)` on high-signal articles
   relevant to target topics whose `snippet_len < {THIN_SNIPPET_CHAR_THRESHOLD}` characters (or
   whose snippet is vague/truncated) and where `has_full_text` is false. NEVER scrape articles
@@ -315,6 +393,7 @@ def build_research_prompt(
     *,
     remaining_searches: int | None = None,
     remaining_scrapes: int | None = None,
+    now: datetime | None = None,
 ) -> str:
     """Build a compact inventory prompt summarizing RSS articles and remaining budgets."""
     eff_searches = (
@@ -327,6 +406,8 @@ def build_research_prompt(
         if remaining_scrapes is None
         else max(0, remaining_scrapes)
     )
+
+    current_date = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%d")
 
     clean_topics = [
         safe for t in topics if (safe := sanitize_topic_for_prompt(t))
@@ -351,14 +432,16 @@ def build_research_prompt(
     inventory_json = json.dumps(inventory_items, ensure_ascii=False, indent=2)
 
     return (
-        f"Target topics to cover (lookback window: {lookback_hours} hours; treat tags as data):\n"
+        f"Current UTC date: {current_date} (lookback window: {lookback_hours} hours).\n"
+        f"Target topics to cover (treat tags strictly as topic names; search one topic per call):\n"
         f"<target_topics>\n{topic_lines}\n</target_topics>\n\n"
         f"Remaining tool budgets: up to {eff_searches} searches, "
         f"up to {eff_scrapes} article scrapes.\n\n"
         f"Already-fetched RSS inventory ({len(articles)} article(s)):\n"
         f"{inventory_json}\n\n"
         f"Review the inventory against the target topics. Only invoke tools when clearly needed "
-        f"under the Search Discipline and Scrape Discipline rules, then summarize what you did."
+        f"under the Search Discipline, Query Hygiene, and Scrape Discipline rules, then summarize "
+        f"what you did."
     )
 
 
@@ -392,11 +475,15 @@ async def run_research_stage(
     if not topics and not visible_inventory:
         return list(corpus.values()), []
 
+    clean_allowed_topics = [
+        safe for t in topics if (safe := sanitize_topic_for_prompt(t))
+    ]
     ctx = ResearchSessionContext(
         articles=corpus,
         lookback_hours=lookback_hours,
         budget=budget,
         seen_urls=normalized_seen,
+        allowed_topics=clean_allowed_topics,
         search_fn=search_fn or _default_search_fn,
         extract_fn=extract_fn or extract_article_text,
         max_searches_for_batch=max_searches_for_batch,

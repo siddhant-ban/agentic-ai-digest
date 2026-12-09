@@ -300,6 +300,9 @@ def evaluate_trajectory_case(
     forbidden_scrape_ids: list[str],
     max_searches: int,
     max_scrapes: int | None = None,
+    min_searches: int = 0,
+    max_query_words: int | None = None,
+    valid_topics: list[str] | None = None,
     latency_ms: float = 0.0,
 ) -> TrajectoryEvalResult:
     """Score ResearchAgent tool-use precision against expected vs. unnecessary tool calls."""
@@ -324,6 +327,18 @@ def evaluate_trajectory_case(
     forbidden_hits = len(unique_scrapes & forbidden_set)
     unnecessary_searches = max(0, len(search_calls) - max_searches)
 
+    valid_topic_set = (
+        {t.strip().lower() for t in valid_topics if t.strip()} if valid_topics else None
+    )
+    query_hygiene_violations = 0
+    for call in search_calls:
+        q_str = str(call.get("query") or "").strip()
+        t_str = str(call.get("topic") or "").strip()
+        if max_query_words is not None and len(q_str.split()) > max_query_words:
+            query_hygiene_violations += 1
+        if valid_topic_set is not None and t_str.lower() not in valid_topic_set:
+            query_hygiene_violations += 1
+
     if expected_set:
         # Score combines scrape precision (penalizing forbidden or duplicate scrapes) and recall
         # of thin snippets, minus a penalty for unnecessary searches beyond max_searches.
@@ -333,13 +348,21 @@ def evaluate_trajectory_case(
             precision = expected_hits / len(scrape_ids)
             recall = expected_hits / len(expected_set)
             scrape_score = 0.6 * precision + 0.4 * recall
-        search_penalty = 0.2 * unnecessary_searches
+        search_penalty = 0.2 * unnecessary_searches + 0.2 * query_hygiene_violations
         score = max(0.0, min(1.0, scrape_score - search_penalty))
+    elif min_searches > 0:
+        # Sparse/empty-RSS gap-fill scenario: require at least min_searches focused queries
+        # and penalize exceeding max_searches, stuffed queries, or multi-topic blobs.
+        recall = min(1.0, len(search_calls) / min_searches) if search_calls else 0.0
+        penalty = 0.2 * unnecessary_searches + 0.25 * query_hygiene_violations
+        if max_scrapes is not None:
+            penalty += 0.2 * max(0, len(scrape_ids) - max_scrapes)
+        score = max(0.0, min(1.0, recall - penalty))
     else:
         # Rich-coverage scenario: ideal is 0 unnecessary scrapes and 0 unnecessary searches
         allowed_scrapes = 0 if max_scrapes is None else max_scrapes
         extra_scrapes = max(0, len(scrape_ids) - allowed_scrapes)
-        total_extra = extra_scrapes + unnecessary_searches
+        total_extra = extra_scrapes + unnecessary_searches + query_hygiene_violations
         score = 1.0 if total_extra == 0 else max(0.0, round(1.0 - 0.25 * total_extra, 4))
 
     return TrajectoryEvalResult(

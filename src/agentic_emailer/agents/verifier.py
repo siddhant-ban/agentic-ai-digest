@@ -77,17 +77,10 @@ def verify_digest_draft(
             f"highlights count ({len(draft.highlights)}) exceeds max_highlights ({max_highlights})."
         )
 
-    unseen_allowed = [
-        article
-        for article in allowed_articles
-        if article.canonical_url not in normalized_seen
-        and normalize_url(article.url) not in normalized_seen
-        and article.url not in normalized_seen
-    ]
-    if unseen_allowed and not draft.highlights and (max_highlights is None or max_highlights > 0):
-        errors.append(
-            "highlights list is empty even though unseen allowed articles were provided."
-        )
+    # Note: An empty highlights list is permitted by deterministic grounding verification
+    # so SynthesisAgent can honestly return a quiet-day draft when no candidate cluster
+    # matches the recipient's target topics; CriticAgent audits whether relevant stories
+    # were wrongly omitted.
 
     seen_across_highlights: dict[str, int] = {}
 

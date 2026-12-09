@@ -233,6 +233,50 @@
       "max_scrapes": 0,
       "fixture_full_texts": {},
       "fixture_search_results": []
+    },
+    {
+      "case_id": "empty_rss_custom_topics_search_discipline",
+      "description": "0 RSS articles across 3 custom AI topics; verifies ResearchAgent issues focused per-topic single-topic searches (<=10 words each, valid exact topic name) rather than stuffing all topics into one query.",
+      "topics": [
+        "Multimodal Artificial Intelligence",
+        "AI Guardrail frameworks",
+        "Agentic AI frameworks"
+      ],
+      "articles": [],
+      "expected_scrape_ids": [],
+      "forbidden_scrape_ids": [],
+      "min_searches": 2,
+      "max_searches": 4,
+      "max_scrapes": 3,
+      "max_query_words": 10,
+      "require_valid_topic": true,
+      "fixture_full_texts": {},
+      "fixture_search_results": [
+        {
+          "article_id": "9a1c2d3e4f506172",
+          "canonical_url": "https://www.ciodive.com/news/agentic-ai-operating-models/876757",
+          "url": "https://www.ciodive.com/news/agentic-ai-operating-models/876757",
+          "title": "Agentic AI calls for new operating models: Forrester",
+          "source": "CIO Dive",
+          "published_at": "2026-12-09T12:05:41Z",
+          "snippet": "Forrester outlines enterprise governance, runtime guardrails, and operating model changes required to run autonomous agentic AI frameworks in production.",
+          "full_text": null,
+          "discovered_via": "search",
+          "topic_hints": []
+        },
+        {
+          "article_id": "8b2d3e4f50617283",
+          "canonical_url": "https://www.recordedfuture.com/blog/agentic-offensive-framework-risk-lists",
+          "url": "https://www.recordedfuture.com/blog/agentic-offensive-framework-risk-lists",
+          "title": "Recorded Future Announces Agentic Offensive Framework Risk Lists",
+          "source": "Recorded Future",
+          "published_at": "2026-12-08T23:53:16Z",
+          "snippet": "Security researchers released guardrail detection lists identifying autonomous AI pentesting servers and multimodal tool-calling frameworks targeting web applications.",
+          "full_text": null,
+          "discovered_via": "search",
+          "topic_hints": []
+        }
+      ]
     }
   ]
 }
