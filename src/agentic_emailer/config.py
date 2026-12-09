@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -98,12 +99,20 @@ class Settings(BaseSettings):
     local_dev_auth: bool = False
     admin_emails: str = ""
     max_active_profiles: int = Field(default=25, ge=1, le=1000)
-    max_starter_topics_per_user: int = Field(default=10, ge=1, le=14)
+    max_starter_topics_per_user: int = Field(default=10, ge=1, le=50)
     max_custom_topics_per_user: int = Field(default=5, ge=0, le=20)
     max_custom_feeds_per_user: int = Field(default=5, ge=0, le=20)
     max_welcome_digests_per_day: int = Field(default=10, ge=0, le=100)
     welcome_cooldown_hours: int = Field(default=24, ge=1, le=168)
     moderation_model: str = "gemini-3.1-flash-lite"
+
+    # Compliance, email disclosure & legal contact settings
+    min_age_years: int = Field(default=16, ge=13, le=21)
+    sender_postal_address: str = ""
+    operator_name: str = "Agentic News Digest"
+    dmca_agent_name: str = ""
+    dmca_agent_email: str = ""
+    blocked_feed_domains: str = ""
 
     # Multi-topic research batching & Cloud Run Job trigger settings
     research_topics_per_batch: int = Field(default=6, ge=1, le=20)
@@ -169,6 +178,26 @@ class Settings(BaseSettings):
             for item in self.admin_emails.split(",")
             if item.strip()
         }
+
+    def parsed_blocked_feed_domains(self) -> set[str]:
+        """Return normalized lowercase domains blocked from custom RSS ingestion/takedowns."""
+        domains: set[str] = set()
+        for raw_item in self.blocked_feed_domains.split(","):
+            item = raw_item.strip().lower()
+            if not item:
+                continue
+            if "://" in item:
+                host = (urlparse(item).hostname or "").strip().lower()
+            else:
+                host = item.split("/", 1)[0].split(":", 1)[0].strip()
+            clean = host.strip(".")
+            if clean:
+                domains.add(clean)
+        return domains
+
+    def resolve_dmca_agent_email(self) -> str:
+        """Return configured DMCA contact email, falling back to SMTP_SENDER if set."""
+        return self.dmca_agent_email.strip() or self.smtp_sender.strip()
 
     def apply_genai_env(self, base_dir: Path | None = None) -> None:
         """Configure environment variables expected by google-adk and google-genai."""

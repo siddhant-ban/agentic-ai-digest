@@ -144,16 +144,40 @@ def _clean_feed_name(raw_name: str, fallback: str) -> str:
     return collapsed[:MAX_FEED_NAME_LENGTH].rstrip()
 
 
+def is_domain_blocked(
+    url: str,
+    blocked_domains: set[str] | frozenset[str] | None,
+) -> bool:
+    """Return True if a URL's hostname matches or is a subdomain of any blocked domain."""
+    if not blocked_domains:
+        return False
+    hostname = (urlparse(url).hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return False
+    for raw_domain in blocked_domains:
+        clean = raw_domain.strip().lower().strip(".")
+        if not clean:
+            continue
+        if hostname == clean or hostname.endswith(f".{clean}"):
+            return True
+    return False
+
+
 async def validate_rss_feed_url(
     url: str,
     *,
     feed_name: str | None = None,
     timeout: float = 10.0,
+    blocked_domains: set[str] | frozenset[str] | None = None,
 ) -> RssFeedConfig:
     """Live-probe a candidate RSS/Atom feed URL with SSRF protection and schema verification."""
     cleaned_url = (url or "").strip()
     if not is_valid_http_url(cleaned_url):
         raise ValueError("Feed URL must be a valid http:// or https:// URL.")
+    if is_domain_blocked(cleaned_url, blocked_domains):
+        raise ValueError(
+            "This feed domain has been excluded by publisher opt-out or takedown policy."
+        )
 
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         fetched = await fetch_url_safely(
@@ -169,6 +193,10 @@ async def validate_rss_feed_url(
         )
 
     final_url, raw_bytes, encoding = fetched
+    if is_domain_blocked(final_url, blocked_domains):
+        raise ValueError(
+            "This feed domain has been excluded by publisher opt-out or takedown policy."
+        )
     try:
         xml_text = raw_bytes.decode(encoding, errors="replace")
     except LookupError:

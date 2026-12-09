@@ -46,6 +46,11 @@ Edit `infra/terraform/terraform.tfvars`:
 - `smtp_sender`: your Gmail sender address
 - `admin_emails`: comma-separated admin email(s) authorized for `/admin`
 - `google_oauth_client_id`: leave `""` on the first apply, then fill in after creating your Web OAuth Client ID in Step 4b below
+- **Compliance & legal metadata (optional, non-secret env vars — zero extra Secret Manager versions):**
+  - `min_age_years`: minimum age confirmation required for profile activation and waitlist signup (default `16`)
+  - `sender_postal_address`: physical mailing address (recommended: PO Box or CMRA rather than a personal home address) rendered in email footers and `/legal#dmca`
+  - `operator_name`, `dmca_agent_name`, `dmca_agent_email`: displayed on `/legal#dmca` (if scaling publicly/commercially beyond a small portfolio beta, also register your Designated Agent with the U.S. Copyright Office under 17 U.S.C. § 512(c)(2))
+  - `blocked_feed_domains`: comma-separated publisher domains excluded from RSS ingestion and custom feed additions to honor takedown/opt-out requests immediately
 
 ---
 

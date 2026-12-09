@@ -24,3 +24,11 @@ google_oauth_client_id      = "" # Optional at initial bootstrap; set after crea
 admin_emails                = "you@gmail.com"
 max_active_profiles         = 25
 max_welcome_digests_per_day = 10
+
+# Compliance, email disclosures & DMCA/publisher opt-out (non-secret operational metadata)
+min_age_years         = 16
+sender_postal_address = "" # Recommended for public use: PO Box, CMRA, or business address (never commit personal address)
+operator_name         = "Agentic News Digest"
+dmca_agent_name       = "" # Defaults to operator_name when empty
+dmca_agent_email      = "" # Falls back to smtp_sender when empty
+blocked_feed_domains  = "" # Optional comma-separated domains excluded from RSS ingestion/custom feeds

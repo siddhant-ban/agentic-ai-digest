@@ -7,8 +7,9 @@ import hashlib
 import html
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -187,11 +188,56 @@ def clean_snippet(raw_snippet: str, max_chars: int = MAX_SNIPPET_CHARS) -> str:
     return compact[: max_chars - 3].rstrip() + "..."
 
 
+@lru_cache(maxsize=64)
+def _compile_keyword_pattern(normalized_keywords: tuple[str, ...]) -> re.Pattern[str] | None:
+    """Compile a case-insensitive word-boundary regex for deterministic feed filtering."""
+    parts: list[str] = []
+    for kw in normalized_keywords:
+        if not kw:
+            continue
+        escaped = re.escape(kw)
+        if all(ch.isalnum() or ch.isspace() for ch in kw):
+            if len(kw) <= 4 and " " not in kw:
+                parts.append(rf"\b{escaped}\b")
+            else:
+                parts.append(rf"\b{escaped}")
+        else:
+            if kw[-1].isdigit() or not kw[-1].isalnum():
+                parts.append(rf"(?<!\w){escaped}(?!\w)")
+            else:
+                parts.append(rf"(?<!\w){escaped}")
+    if not parts:
+        return None
+    return re.compile("|".join(parts), re.IGNORECASE)
+
+
+def matches_feed_keywords(
+    title: str,
+    snippet: str,
+    keywords: Sequence[str],
+) -> bool:
+    """Return True if keywords is empty or any keyword matches title/snippet cleanly."""
+    if not keywords:
+        return True
+    normalized = tuple(
+        dict.fromkeys(" ".join(str(kw or "").split()).strip().lower() for kw in keywords if kw)
+    )
+    normalized = tuple(kw for kw in normalized if kw)
+    if not normalized:
+        return True
+    pattern = _compile_keyword_pattern(normalized)
+    if pattern is None:
+        return True
+    haystack = f"{title}\n{snippet}"
+    return bool(pattern.search(haystack))
+
+
 def _parse_feed_entries(
     entries: list[Any],
     feed_name: str,
     lookback_hours: int,
     max_per_feed: int,
+    include_keywords: Sequence[str] = (),
 ) -> list[RawArticle]:
     articles: list[RawArticle] = []
     if max_per_feed <= 0:
@@ -211,6 +257,9 @@ def _parse_feed_entries(
 
         raw_summary = _first_non_blank(entry.get("summary"), entry.get("description"))
         snippet = clean_snippet(raw_summary)
+
+        if include_keywords and not matches_feed_keywords(title, snippet, include_keywords):
+            continue
 
         canonical_url = normalize_url(raw_url)
         article_id = make_article_id(canonical_url)
@@ -282,11 +331,17 @@ async def _fetch_single_feed(
             )
             return []
 
+        effective_max = (
+            min(max_per_feed, feed.max_items)
+            if feed.max_items is not None
+            else max_per_feed
+        )
         articles = _parse_feed_entries(
             list(parsed.entries),
             feed.name,
             lookback_hours,
-            max_per_feed,
+            effective_max,
+            include_keywords=feed.include_keywords,
         )
         logger.info("RSS feed %s yielded %d article(s)", feed.name, len(articles))
         return articles
