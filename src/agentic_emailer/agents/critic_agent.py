@@ -37,6 +37,15 @@ AUDIT CRITERIA:
    - Flag generic fluff, vague buzzwords, or headline copy-pasting without real synthesis.
    - Note: On a sparse day with very few relevant source articles, a short digest covering
      only the genuinely relevant articles is GOOD—do not penalize brevity when sources are sparse.
+4. EMPTY / QUIET-DAY DRAFTS (`highlights` is empty `[]`):
+   - Inspect the SOURCE CORPUS carefully against `<target_topics>`.
+   - If one or more source clusters genuinely cover `<target_topics>`, REJECT the draft
+     (`approved=False`, `relevance_score <= 2`) and name the specific relevant cluster(s) in
+     `revision_instructions`.
+   - If NO source cluster genuinely matches `<target_topics>` (e.g. only off-topic or generic
+     items exist), APPROVE the quiet-day draft (`approved=True`, `faithfulness_score=5`,
+     `relevance_score=5`) provided `executive_summary` honestly states there were no relevant
+     updates.
 
 APPROVAL RULE:
 - Set `approved=True` ONLY IF `faithfulness_score >= 4`, `relevance_score >= 4`, AND there

@@ -129,8 +129,12 @@ STARTER_TOPICS: tuple[StarterTopic, ...] = (
         search_topic="fintech and digital payments",
         default_feeds=[
             RssFeedConfig(
-                name="Finextra Headlines",
-                url="https://www.finextra.com/rss/headlines.aspx",
+                name="TechCrunch Fintech",
+                url="https://techcrunch.com/category/fintech/feed/",
+            ),
+            RssFeedConfig(
+                name="Payments Dive",
+                url="https://www.paymentsdive.com/feeds/news/",
             ),
         ],
     ),
@@ -181,8 +185,12 @@ STARTER_TOPICS: tuple[StarterTopic, ...] = (
         search_topic="AI policy and tech regulation",
         default_feeds=[
             RssFeedConfig(
-                name="Brookings Tech Innovation",
-                url="https://www.brookings.edu/topic/technology-innovation/feed/",
+                name="EFF Deeplinks",
+                url="https://www.eff.org/rss/updates.xml",
+            ),
+            RssFeedConfig(
+                name="Ars Technica Policy",
+                url="https://feeds.arstechnica.com/arstechnica/tech-policy",
             ),
         ],
     ),

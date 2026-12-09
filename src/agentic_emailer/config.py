@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     cluster_merge_threshold: float = Field(default=0.84, ge=0.0, le=1.0)
     storyline_link_threshold: float = Field(default=0.76, ge=0.0, le=1.0)
     semantic_dedup_threshold: float = Field(default=0.94, ge=0.0, le=1.0)
+    topic_similarity_threshold: float = Field(default=0.62, ge=0.0, le=1.0)
 
     # Email / SMTP settings
     smtp_host: str = "smtp.gmail.com"

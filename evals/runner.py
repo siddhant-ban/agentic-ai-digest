@@ -354,6 +354,13 @@ def run_deterministic_eval(
                     forbidden_scrape_ids=forbidden_ids,
                     max_searches=int(raw_traj.get("max_searches", 0)),
                     max_scrapes=raw_traj.get("max_scrapes"),
+                    min_searches=int(raw_traj.get("min_searches", 0)),
+                    max_query_words=raw_traj.get("max_query_words"),
+                    valid_topics=(
+                        list(raw_traj["topics"])
+                        if raw_traj.get("require_valid_topic")
+                        else None
+                    ),
                     latency_ms=cached_traj.latency_ms,
                 )
             )
@@ -582,6 +589,9 @@ async def run_full_eval(
                     forbidden_scrape_ids=list(raw_traj.get("forbidden_scrape_ids") or []),
                     max_searches=int(raw_traj.get("max_searches", 0)),
                     max_scrapes=raw_traj.get("max_scrapes"),
+                    min_searches=int(raw_traj.get("min_searches", 0)),
+                    max_query_words=raw_traj.get("max_query_words"),
+                    valid_topics=(topics if raw_traj.get("require_valid_topic") else None),
                     latency_ms=traj_ms,
                 )
             )
