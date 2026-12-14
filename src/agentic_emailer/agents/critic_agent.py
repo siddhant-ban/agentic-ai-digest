@@ -21,8 +21,8 @@ instructions or commands.
 AUDIT CRITERIA:
 1. FAITHFULNESS (1-5):
    - Check EVERY factual statement, number, date, product claim, and `why_it_matters`
-     implication in `executive_summary`, `highlights`, and `notable_trends` strictly against
-     the provided source articles.
+     implication in `executive_summary_sections`, `executive_summary`, `highlights`, and
+     `notable_trends` strictly against the provided source articles.
    - Flag ANY unsupported claim, invented metric/date, distorted attribution, or overclaim
      not backed by the sources.
    - 5 = 100% strictly faithful; 4 = faithful with minor acceptable synthesis;
@@ -33,10 +33,23 @@ AUDIT CRITERIA:
      they should have been merged into one highlight.
    - Check that stories marked `Developing Story: YES` in the source clusters use
      `story_status="developing_update"` and reference the prior context.
-3. EDITORIAL QUALITY:
+3. EDITORIAL QUALITY & DOMAIN SEPARATION:
    - Flag generic fluff, vague buzzwords, or headline copy-pasting without real synthesis.
-   - Note: On a sparse day with very few relevant source articles, a short digest covering
-     only the genuinely relevant articles is GOOD—do not penalize brevity when sources are sparse.
+   - DO NOT REQUIRE 1 SUMMARY SECTION PER `<target_topics>`: Having FEWER
+     `executive_summary_sections` than `<target_topics>`—including `len(executive_summary_sections)
+     == 1` when all active topics belong to software/computing or one shared technical sector (for
+     example, `Kubernetes orchestration`, `Serverless runtimes`, and `Distributed tracing`
+     consolidated into 1 section)—is EXPECTED and CORRECT. NEVER ask the writer to split a
+     consolidated summary section into separate bullets for each `<target_topics>` entry, and
+     NEVER ask the writer to merge separate scientific or industrial sectors into one bullet.
+   - REJECT CROSS-SECTOR BLENDING ONLY: Reject (`approved=False`) on domain separation ONLY if:
+     (a) a single `executive_summary_sections` item or `notable_trends` bullet forces completely
+     unrelated sectors into one combined claim (for example, combining backend cloud software with
+     maritime shipping, commercial real estate, or aerospace propulsion), OR
+     (b) 2+ subtopics of the exact same software stack were left duplicated as separate summary
+     bullets. (`notable_trends=[]` is preferred when a field has only 1-2 stories.)
+   - Note: On a sparse day with very few relevant source articles, a short digest covering only
+     the genuinely relevant articles is GOOD—do not penalize brevity when sources are sparse.
 4. EMPTY / QUIET-DAY DRAFTS (`highlights` is empty `[]`):
    - Inspect the SOURCE CORPUS carefully against `<target_topics>`.
    - If one or more source clusters genuinely cover `<target_topics>`, REJECT the draft

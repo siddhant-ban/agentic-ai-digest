@@ -69,11 +69,13 @@ from agentic_emailer.observability import (
     log_context,
 )
 from agentic_emailer.topics import (
+    compute_quiet_topics,
     is_domain_blocked,
     is_profile_due,
     lookback_hours_for_cadence,
     merge_feed_configs,
     resolve_profile_topics_and_feeds,
+    significant_topic_words,
 )
 from agentic_emailer.web.tokens import create_unsubscribe_token
 
@@ -382,52 +384,11 @@ def build_singleton_clusters(articles: list[RawArticle]) -> list[StoryCluster]:
     return clusters
 
 
-TOPIC_STOPWORDS = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "for",
-        "from",
-        "how",
-        "in",
-        "into",
-        "is",
-        "it",
-        "its",
-        "latest",
-        "new",
-        "news",
-        "of",
-        "on",
-        "or",
-        "the",
-        "to",
-        "updates",
-        "use",
-        "with",
-    }
-)
-SHORT_DOMAIN_TOKENS = frozenset({"ai", "ml", "vr", "ar", "ev", "5g", "ui", "ux", "ip", "uk", "us"})
-
-
 def _tokenize_text(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
 
-def _significant_topic_words(topic: str) -> list[str]:
-    words: list[str] = []
-    for word in re.findall(r"[a-z0-9]+", topic.lower()):
-        if word in TOPIC_STOPWORDS:
-            continue
-        if len(word) >= 3 or word in SHORT_DOMAIN_TOKENS:
-            words.append(word)
-    return words
+_significant_topic_words = significant_topic_words
 
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
@@ -809,6 +770,7 @@ async def run_editorial_loop(
                 final_draft,
                 allowed_articles,
                 seen_urls,
+                topics=profile.topics,
                 max_highlights=profile.max_highlights,
             )
             sanitized_check = verify_digest_draft(
@@ -830,6 +792,9 @@ async def run_editorial_loop(
                 )
                 used_fallback = True
 
+    final_draft = final_draft.with_sanitized_content(
+        quiet_topics=compute_quiet_topics(profile.topics, final_draft.highlights)
+    )
     final_verification = verify_digest_draft(
         final_draft,
         allowed_articles,

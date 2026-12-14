@@ -14,8 +14,15 @@ from agentic_emailer.models import (
     RawArticle,
     VerificationResult,
 )
+from agentic_emailer.topics.matching import (
+    compute_quiet_topics,
+    section_domain_matches_quiet_topic,
+)
 
 MIN_EXECUTIVE_SUMMARY_CHARS = 30
+MAX_EXECUTIVE_SUMMARY_WORDS = 120
+WORDS_PER_SUMMARY_SECTION = 20
+MAX_DOMAIN_LABEL_CHARS = 50
 _is_valid_http_url = is_valid_http_url
 
 
@@ -55,7 +62,6 @@ def verify_digest_draft(
     max_highlights: int | None = None,
 ) -> VerificationResult:
     """Deterministically verify URL grounding, freshness, uniqueness, and basic completeness."""
-    del topics  # Reserved for deterministic topic metadata checks; relevance is judged by Critic.
     errors: list[str] = []
     invalid_urls: list[str] = []
     stale_urls: list[str] = []
@@ -65,12 +71,79 @@ def verify_digest_draft(
     )
     normalized_seen = _build_seen_lookup(seen_urls)
 
-    # Check executive summary completeness
-    if len(draft.executive_summary.strip()) < MIN_EXECUTIVE_SUMMARY_CHARS:
+    # Check executive summary completeness, conciseness, and domain section bounds
+    summary_text = draft.executive_summary.strip()
+    if len(summary_text) < MIN_EXECUTIVE_SUMMARY_CHARS:
         errors.append(
-            f"executive_summary is too short ({len(draft.executive_summary.strip())} chars; "
+            f"executive_summary is too short ({len(summary_text)} chars; "
             f"minimum {MIN_EXECUTIVE_SUMMARY_CHARS})."
         )
+    summary_words = (
+        sum(len(sec.takeaway.split()) for sec in draft.executive_summary_sections)
+        if draft.executive_summary_sections
+        else len(summary_text.split())
+    )
+    max_allowed_words = max(
+        MAX_EXECUTIVE_SUMMARY_WORDS,
+        WORDS_PER_SUMMARY_SECTION * len(draft.executive_summary_sections),
+    )
+    if summary_words > max_allowed_words:
+        errors.append(
+            f"executive_summary is too wordy ({summary_words} takeaway words; "
+            f"maximum {max_allowed_words})."
+        )
+
+    if draft.executive_summary_sections:
+        seen_domains: set[str] = set()
+        for sec_idx, sec in enumerate(draft.executive_summary_sections, start=1):
+            domain_key = sec.domain.strip().casefold()
+            if len(sec.domain.strip()) > MAX_DOMAIN_LABEL_CHARS:
+                errors.append(
+                    f"executive_summary_sections[{sec_idx}] domain label {sec.domain!r} "
+                    f"exceeds {MAX_DOMAIN_LABEL_CHARS} chars."
+                )
+            if domain_key in seen_domains:
+                errors.append(
+                    f"Duplicate executive_summary_sections domain label: {sec.domain!r}."
+                )
+            else:
+                seen_domains.add(domain_key)
+
+        if not draft.highlights and len(draft.executive_summary_sections) > 1:
+            errors.append(
+                "Quiet-day draft (0 highlights) must collapse to at most 1 "
+                f"executive_summary_sections item (got {len(draft.executive_summary_sections)})."
+            )
+        elif draft.highlights:
+            distinct_active_topics = max(
+                1,
+                len({h.topic.strip().casefold() for h in draft.highlights if h.topic.strip()}),
+            )
+            if len(draft.executive_summary_sections) > distinct_active_topics:
+                errors.append(
+                    f"executive_summary_sections count ({len(draft.executive_summary_sections)}) "
+                    f"exceeds distinct active highlight topics ({distinct_active_topics}); "
+                    "merge related stories instead of splitting one topic across multiple bullets."
+                )
+
+            active_labels = [
+                h.topic.strip() for h in draft.highlights if h.topic and h.topic.strip()
+            ]
+            effective_quiet = list(
+                dict.fromkeys(
+                    [*compute_quiet_topics(topics, draft.highlights), *draft.quiet_topics]
+                )
+            )
+            for sec in draft.executive_summary_sections:
+                for quiet_topic in effective_quiet:
+                    if section_domain_matches_quiet_topic(
+                        sec.domain, quiet_topic, active_labels
+                    ):
+                        errors.append(
+                            f"executive_summary_sections domain {sec.domain!r} covers quiet topic "
+                            f"{quiet_topic!r} which has zero grounded highlights."
+                        )
+                        break
 
     if max_highlights is not None and len(draft.highlights) > max_highlights:
         errors.append(
@@ -166,18 +239,23 @@ def sanitize_draft_grounding(
     allowed_articles: list[RawArticle],
     seen_urls: set[str],
     *,
+    topics: list[str] | None = None,
     max_highlights: int | None = None,
 ) -> DigestDraft:
-    """Deterministically strip ungrounded, stale, or duplicate citations from a draft.
+    """Deterministically strip ungrounded, stale, or duplicate citations and orphaned sections.
 
     Guarantees that any highlight surviving sanitization cites only verified, unseen,
-    deduplicated URLs with canonical source/article_id metadata.
+    deduplicated URLs with canonical source/article_id metadata, and drops executive summary
+    sections belonging exclusively to topics whose highlights were stripped.
     """
     if max_highlights is not None and max_highlights <= 0:
-        return draft.model_copy(update={"highlights": []})
+        return draft.with_sanitized_content(highlights=[], quiet_topics=[])
 
     _, _, _, allowed_by_canonical = _build_allowed_lookups(allowed_articles)
     normalized_seen = _build_seen_lookup(seen_urls)
+    original_active_topics = [
+        h.topic.strip() for h in draft.highlights if h.topic and h.topic.strip()
+    ]
 
     used_urls: set[str] = set()
     clean_highlights: list[DigestHighlight] = []
@@ -212,4 +290,38 @@ def sanitize_draft_grounding(
                 highlight.model_copy(update={"citations": valid_citations})
             )
 
-    return draft.model_copy(update={"highlights": clean_highlights})
+    clean_sections = list(draft.executive_summary_sections)
+    if clean_highlights and clean_sections:
+        surviving_topics = [
+            h.topic.strip() for h in clean_highlights if h.topic and h.topic.strip()
+        ]
+        stripped_or_quiet = list(
+            dict.fromkeys(
+                [
+                    *compute_quiet_topics(original_active_topics, clean_highlights),
+                    *compute_quiet_topics(topics or [], clean_highlights),
+                    *draft.quiet_topics,
+                ]
+            )
+        )
+        filtered_sections = [
+            sec
+            for sec in clean_sections
+            if not any(
+                section_domain_matches_quiet_topic(sec.domain, qt, surviving_topics)
+                for qt in stripped_or_quiet
+            )
+        ]
+        if filtered_sections:
+            clean_sections = filtered_sections
+
+    next_quiet = (
+        compute_quiet_topics(topics, clean_highlights)
+        if topics is not None
+        else draft.quiet_topics
+    )
+    return draft.with_sanitized_content(
+        highlights=clean_highlights,
+        executive_summary_sections=clean_sections,
+        quiet_topics=next_quiet,
+    )

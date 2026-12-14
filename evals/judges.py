@@ -31,11 +31,14 @@ Score each dimension from 1 (very poor) to 5 (excellent):
   or stale/disallowed articles? On a sparse day with only 1-2 relevant articles, covering only
   what exists without hallucinating earns 5.
 - synthesis_quality (1-5): Does the digest synthesize multi-outlet stories smoothly (merging
-  duplicate coverage rather than repeating the same story twice), properly frame developing
-  updates against prior coverage when provided, and articulate genuine significance instead of
-  merely copy-pasting headlines?
+  duplicate coverage rather than repeating the same story twice), partition
+  `executive_summary_sections` and `notable_trends` cleanly by cohesive domain (merging closely
+  related subtopics while keeping unrelated domains strictly separate without forced cross-domain
+  thesis transitions; an empty `notable_trends` list is appropriate when stories are isolated),
+  properly frame developing updates against prior coverage when provided, and articulate genuine
+  significance instead of merely copy-pasting headlines?
 - conciseness (1-5): Is the digest crisp, scannable, and well-structured for a 2-minute morning
-  executive read?
+  executive read (~45-80 word executive summary scaled cleanly across active domains)?
 
 Provide a concise `rationale` citing specific strengths or any defects found.
 """

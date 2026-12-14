@@ -10,7 +10,8 @@ from google.genai import types
 from agentic_emailer.agents.runtime import run_structured_agent
 from agentic_emailer.budget import RunBudgetTracker
 from agentic_emailer.config import Settings
-from agentic_emailer.models import DigestDraft, StoryCluster
+from agentic_emailer.models import DigestDraft, StoryCluster, SynthesisDraftOutput
+from agentic_emailer.topics.matching import compute_quiet_topics
 from agentic_emailer.topics.validation import sanitize_topic_for_prompt
 
 SYNTHESIS_INSTRUCTION = """You are a senior executive news briefing editor producing a structured
@@ -33,15 +34,43 @@ NON-NEGOTIABLE GROUNDING & QUALITY RULES:
 5. DEVELOPING STORIES: If a cluster is marked `Developing Story: YES`, set
    `story_status="developing_update"` and briefly explain what is new compared to the provided
    `Prior Coverage`. For all other stories, set `story_status="new"`.
-6. TOPIC ALIGNMENT & SPARSE-DAY HONESTY: Group highlights cleanly under the recipient's target
-   topics and exclude off-topic articles. If there are only a few relevant articles on a sparse
-   day, produce only highlights genuinely supported by those articles—never fabricate stories.
-7. CONCISE EXECUTIVE STYLE:
-   - `executive_summary`: 2-3 crisp sentences (>= 50 chars) capturing top themes and takeaways.
+6. TOPIC ALIGNMENT & SPARSE-DAY HONESTY: Set each highlight's `topic` verbatim to the matching
+   topic name from `<target_topics>` and exclude off-topic articles. If there are only a few
+   relevant articles on a sparse day, produce only highlights genuinely supported by those
+   articles—never fabricate stories. If zero clusters match `<target_topics>`, return
+   `highlights=[]` and 1 `executive_summary_sections` item (`domain="Overview"`) honestly stating
+   there were no relevant updates.
+7. CONCISE EXECUTIVE STYLE & DOMAIN PARTITIONING:
+   - `executive_summary_sections`: Partition today's highlights using the **practitioner-workflow
+     test** (do NOT default to 1 bullet per `<target_topics>` entry):
+     * CONSOLIDATE SAME-STACK SUBTOPICS INTO ONE ITEM: Ask whether 2+ active `<target_topics>`
+       belong to the **same technical stack and daily practitioner workflow** (for example,
+       `Kubernetes orchestration`, `Serverless runtimes`, and `Distributed tracing` are all used
+       together by cloud platform engineers -> 1 item `domain="Cloud Platform Engineering"`; `M&A
+       deals` and `Equity capital markets` both serve corporate finance teams -> 1 item
+       `domain="Corporate Finance"`). Whenever ALL active `<target_topics>` share the same
+       software/technical stack and practitioner audience, you MUST consolidate them into
+       **EXACTLY 1** `executive_summary_sections` item!
+     * KEEP DISTINCT DISCIPLINES & INDUSTRIES SEPARATE: When active `<target_topics>` serve
+       different industries, scientific disciplines, or professions with separate practitioner
+       communities (for example, `Cloud Cybersecurity` vs `Maritime Shipping` vs `Commercial Real
+       Estate` vs `Aerospace Propulsion`), give each distinct discipline its own
+       `executive_summary_sections` item with ZERO forced cross-field transitions. When an item
+       maps to 1 unmerged `<target_topics>` entry, reuse that topic's name as `domain`.
+     * Cover EVERY active field that has highlights today (no grab-bag "Other" bucket), and OMIT
+       topics with 0 highlights today (quiet topics are surfaced automatically).
+     * Scale tightness inversely with section count so total summary stays ~45-80 words (>= 40
+       chars, <= 100 words): 1 section -> 2 crisp sentences (~40-55 words); 2-3 sections -> 1
+       crisp sentence per section (~15-22 words each); 4+ sections -> 1 tight headline clause per
+       section (~10-14 words each).
    - Each highlight's `summary`: 2-3 clear, information-dense sentences synthesizing key facts.
    - Each highlight's `why_it_matters`: 1-2 concrete sentences explaining practical impact
      grounded in the article's facts (no vague clichés).
-   - `notable_trends`: 0-3 short, grounded cross-cutting patterns observed in the input corpus.
+   - `notable_trends`: 0-3 short, grounded cross-story patterns when 3+ articles within a cohesive
+     field (or a genuine cross-field intersection story) share a concrete technical or industry
+     shift—adding an insight distinct from `executive_summary_sections` rather than paraphrasing
+     it. NEVER blend unrelated disciplines into a forced trend; return `[]` when each field has
+     only 1-2 isolated stories.
 8. LEGAL, JUDICIAL & REGULATORY PRECISION (when applicable):
    - When summarizing court judgments, tribunal decisions, regulatory practice notices, or
      institutional/society annual reports (including PDF or HTML releases), preserve the exact
@@ -62,7 +91,7 @@ def create_synthesis_agent(model: str) -> LlmAgent:
         model=model,
         description="Editorial synthesis agent producing grounded DigestDraft briefings.",
         instruction=SYNTHESIS_INSTRUCTION,
-        output_schema=DigestDraft,
+        output_schema=SynthesisDraftOutput,
         generate_content_config=types.GenerateContentConfig(temperature=0.25),
         disallow_transfer_to_parent=True,
         disallow_transfer_to_peers=True,
@@ -103,7 +132,8 @@ def build_synthesis_prompt(
         )
 
     parts.append(
-        "Produce a complete, grounded DigestDraft JSON object using ONLY the articles above."
+        "Produce a complete, grounded JSON object matching the output schema using ONLY the "
+        "articles above."
     )
     return "\n\n".join(parts)
 
@@ -127,4 +157,12 @@ async def run_synthesis(
         seen_urls=seen_urls,
         revision_feedback=revision_feedback,
     )
-    return await run_structured_agent(agent, prompt, DigestDraft, budget)
+    raw_out, trajectory = await run_structured_agent(agent, prompt, SynthesisDraftOutput, budget)
+    draft = DigestDraft(
+        title=raw_out.title,
+        executive_summary_sections=raw_out.executive_summary_sections,
+        quiet_topics=compute_quiet_topics(topics, raw_out.highlights),
+        highlights=raw_out.highlights,
+        notable_trends=raw_out.notable_trends,
+    )
+    return draft, trajectory
