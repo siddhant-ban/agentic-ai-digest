@@ -86,6 +86,16 @@ def _prior_cluster_embedding_text(record: PriorClusterRecord) -> str:
     return f"{title}\n{summary}".strip() if summary else title
 
 
+def _parse_section_bounds(raw_val: Any) -> int | tuple[int, int] | None:
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, int):
+        return raw_val
+    if isinstance(raw_val, list) and len(raw_val) == 2:
+        return (int(raw_val[0]), int(raw_val[1]))
+    raise ValueError(f"Invalid expected_summary_sections value: {raw_val!r}")
+
+
 def _validate_case_expectations(
     case_id: str,
     articles: list[RawArticle],
@@ -272,6 +282,12 @@ def run_deterministic_eval(
         seen_urls = set(raw_case.get("seen_urls") or [])
         suppressed_urls = set(raw_case.get("expected_suppressed_urls") or [])
         expected_dev_ids = list(raw_case.get("expected_developing_article_ids") or [])
+        expected_sections = _parse_section_bounds(raw_case.get("expected_summary_sections"))
+        expected_quiet = (
+            list(raw_case["expected_quiet_topics"])
+            if "expected_quiet_topics" in raw_case
+            else None
+        )
         available_topics = list(raw_case.get("available_topics") or profile.topics)
         _validate_case_expectations(case_id, articles, expected_dev_ids, suppressed_urls)
 
@@ -312,6 +328,8 @@ def run_deterministic_eval(
                 available_topics=available_topics,
                 suppressed_urls=suppressed_urls,
                 expected_developing_article_ids=expected_dev_ids,
+                expected_summary_sections=expected_sections,
+                expected_quiet_topics=expected_quiet,
                 clusters_formed=clusters_formed,
                 max_highlights=profile.max_highlights,
                 revisions=0,
@@ -425,6 +443,12 @@ async def run_full_eval(
         seen_urls = set(raw_case.get("seen_urls") or [])
         suppressed_urls = set(raw_case.get("expected_suppressed_urls") or [])
         expected_dev_ids = list(raw_case.get("expected_developing_article_ids") or [])
+        expected_sections = _parse_section_bounds(raw_case.get("expected_summary_sections"))
+        expected_quiet = (
+            list(raw_case["expected_quiet_topics"])
+            if "expected_quiet_topics" in raw_case
+            else None
+        )
         available_topics = list(raw_case.get("available_topics") or profile.topics)
         _validate_case_expectations(case_id, articles, expected_dev_ids, suppressed_urls)
 
@@ -526,6 +550,8 @@ async def run_full_eval(
                 available_topics=available_topics,
                 suppressed_urls=suppressed_urls,
                 expected_developing_article_ids=expected_dev_ids,
+                expected_summary_sections=expected_sections,
+                expected_quiet_topics=expected_quiet,
                 clusters_formed=len(clusters),
                 clustered_articles_count=clustered_articles_count,
                 active_cluster_urls=active_cluster_urls,

@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
 CadenceType = Literal["daily", "every_2_days", "weekly"]
@@ -308,20 +308,144 @@ class DigestHighlight(BaseModel):
         return cleaned
 
 
+_LEADING_BULLET_RE = re.compile(r"^(?:[-*•]\s+)+")
+
+
+class ExecutiveSummarySection(BaseModel):
+    """Single cohesive domain takeaway in a digest executive summary."""
+
+    domain: str = Field(
+        min_length=1,
+        description=(
+            "Concise 2-4 word umbrella label when consolidating sibling topics that share the "
+            "same technical stack or practitioner workflow, or the active topic name when a "
+            "discipline stands alone."
+        ),
+    )
+    takeaway: str = Field(
+        min_length=1,
+        description="Grounded takeaway for this field only (never blend unrelated disciplines).",
+    )
+
+    @model_validator(mode="after")
+    def _clean_fields(self) -> ExecutiveSummarySection:
+        clean_domain = " ".join(self.domain.split()).strip().rstrip(":").strip()
+        clean_takeaway = _LEADING_BULLET_RE.sub("", " ".join(self.takeaway.split()).strip())
+        if clean_domain:
+            echo_match = re.match(
+                rf"^{re.escape(clean_domain)}\s*:\s*",
+                clean_takeaway,
+                flags=re.IGNORECASE,
+            )
+            if echo_match:
+                clean_takeaway = clean_takeaway[echo_match.end() :].strip()
+        if not clean_domain or not clean_takeaway:
+            raise ValueError("ExecutiveSummarySection domain and takeaway must not be blank")
+        self.domain = clean_domain
+        self.takeaway = clean_takeaway
+        return self
+
+
+def format_executive_summary_sections(sections: list[ExecutiveSummarySection]) -> str:
+    """Format structured summary sections into canonical plain text (1 -> prose, 2+ -> bullets)."""
+    if not sections:
+        return ""
+    if len(sections) == 1:
+        return sections[0].takeaway
+    return "\n".join(f"- {sec.domain}: {sec.takeaway}" for sec in sections)
+
+
 class DigestDraft(BaseModel):
     """Structured output contract produced by SynthesisAgent."""
 
     title: str = Field(min_length=1)
-    executive_summary: str = Field(min_length=1)
+    executive_summary: str = ""
+    executive_summary_sections: list[ExecutiveSummarySection] = Field(default_factory=list)
+    quiet_topics: list[str] = Field(default_factory=list)
     highlights: list[DigestHighlight] = Field(default_factory=list)
     notable_trends: list[str] = Field(default_factory=list)
 
-    @field_validator("title", "executive_summary")
+    @field_validator("title")
     @classmethod
     def _strip_non_empty(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("DigestDraft field must not be blank")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _sync_executive_summary(self) -> DigestDraft:
+        if self.executive_summary_sections:
+            self.executive_summary = format_executive_summary_sections(
+                self.executive_summary_sections
+            )
+        else:
+            cleaned = self.executive_summary.strip()
+            if not cleaned:
+                raise ValueError("DigestDraft field must not be blank")
+            self.executive_summary = cleaned
+        self.quiet_topics = [t.strip() for t in self.quiet_topics if t and t.strip()]
+        return self
+
+    def with_sanitized_content(
+        self,
+        *,
+        highlights: list[DigestHighlight] | None = None,
+        executive_summary_sections: list[ExecutiveSummarySection] | None = None,
+        quiet_topics: list[str] | None = None,
+    ) -> DigestDraft:
+        """Return an updated DigestDraft with `executive_summary` re-synced to sections."""
+        next_sections = (
+            list(executive_summary_sections)
+            if executive_summary_sections is not None
+            else list(self.executive_summary_sections)
+        )
+        next_exec = (
+            format_executive_summary_sections(next_sections)
+            if next_sections
+            else self.executive_summary
+        )
+        next_quiet = (
+            [t.strip() for t in quiet_topics if t and t.strip()]
+            if quiet_topics is not None
+            else list(self.quiet_topics)
+        )
+        next_highlights = (
+            list(highlights) if highlights is not None else list(self.highlights)
+        )
+        return self.model_copy(
+            update={
+                "highlights": next_highlights,
+                "executive_summary_sections": next_sections,
+                "executive_summary": next_exec,
+                "quiet_topics": next_quiet,
+            }
+        )
+
+
+class SynthesisDraftOutput(BaseModel):
+    """Lean LLM structured output schema for SynthesisAgent (no redundant derived fields)."""
+
+    title: str = Field(min_length=1)
+    executive_summary_sections: list[ExecutiveSummarySection] = Field(
+        min_length=1,
+        description=(
+            "One item per distinct discipline/profession with highlights today. Consolidate all "
+            "sibling subtopics sharing the same software/technical stack and daily practitioner "
+            "workflow into a SINGLE item (emit exactly 1 item when all active topics share one "
+            "technical stack); keep distinct scientific, industrial, or professional fields in "
+            "separate items."
+        ),
+    )
+    highlights: list[DigestHighlight] = Field(default_factory=list)
+    notable_trends: list[str] = Field(default_factory=list)
+
+    @field_validator("title")
+    @classmethod
+    def _strip_non_empty_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("SynthesisDraftOutput title must not be blank")
         return cleaned
 
 

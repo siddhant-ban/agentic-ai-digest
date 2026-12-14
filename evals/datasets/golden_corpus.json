@@ -23,6 +23,8 @@
         "AI agents and tool use",
         "Inference optimization"
       ],
+      "expected_summary_sections": 1,
+      "expected_quiet_topics": [],
       "seen_urls": [
         "https://arstechnica.com/ai/2026/11/mistral-enterprise-hub-governance"
       ],
@@ -287,6 +289,8 @@
         "Clean energy and grid storage",
         "Humanoid and industrial robotics"
       ],
+      "expected_summary_sections": 2,
+      "expected_quiet_topics": [],
       "seen_urls": [
         "https://canarymedia.com/articles/2026/11/20/prior-solar-tariff-update"
       ],
@@ -469,6 +473,10 @@
         "Quantum computing",
         "Semiconductor manufacturing"
       ],
+      "expected_summary_sections": 2,
+      "expected_quiet_topics": [
+        "Biotech and CRISPR"
+      ],
       "seen_urls": [],
       "articles": [
         {
@@ -497,6 +505,91 @@
           "discovered_via": "rss",
           "topic_hints": [
             "Semiconductor manufacturing"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "orthogonal_ai_and_law",
+      "description": "4 orthogonal articles across AI agent tooling and non-AI Canadian IP law plus 1 quiet macroeconomics topic, validating domain-partitioned executive summaries without forced cross-domain blending.",
+      "recipient": {
+        "id": "eval-orthogonal-ai-law",
+        "email_address": "counsel-eng@example.com",
+        "subject_prefix": "[AI & IP Briefing]",
+        "enabled": true,
+        "topics": [
+          "AI agents and developer tooling",
+          "Canadian IP law",
+          "Macroeconomics and central banks"
+        ],
+        "rss_feeds": [],
+        "lookback_hours": 36,
+        "max_highlights": 6
+      },
+      "available_topics": [
+        "AI agents and developer tooling",
+        "Canadian IP law"
+      ],
+      "expected_summary_sections": 2,
+      "expected_quiet_topics": [
+        "Macroeconomics and central banks"
+      ],
+      "seen_urls": [],
+      "articles": [
+        {
+          "article_id": "08595f74313797f0",
+          "canonical_url": "https://blog.google/technology/developers/adk-mcp-evaluation-harness-2026",
+          "url": "https://blog.google/technology/developers/adk-mcp-evaluation-harness-2026",
+          "title": "Google ADK 1.4 adds deterministic MCP tool-replay harness for multi-step agents",
+          "source": "Google Developers Blog",
+          "published_at": "2026-11-26T11:20:00Z",
+          "snippet": "Google released ADK 1.4 with built-in Model Context Protocol fixture recording, enabling CI suites to replay recorded tool responses deterministically and detect schema regressions without live network calls.",
+          "full_text": null,
+          "discovered_via": "rss",
+          "topic_hints": [
+            "AI agents and developer tooling"
+          ]
+        },
+        {
+          "article_id": "2087066893b5228f",
+          "canonical_url": "https://www.anthropic.com/engineering/agent-tool-sandbox-isolation",
+          "url": "https://www.anthropic.com/engineering/agent-tool-sandbox-isolation",
+          "title": "Isolating coding agent tool execution with ephemeral read-only filesystem mounts",
+          "source": "Anthropic Engineering",
+          "published_at": "2026-11-26T09:45:00Z",
+          "snippet": "Anthropic detailed a lightweight namespace sandboxing architecture for coding agents that enforces read-only host mounts, blocks outbound credential exfiltration, and cuts container cold-start latency to 18 milliseconds.",
+          "full_text": null,
+          "discovered_via": "rss",
+          "topic_hints": [
+            "AI agents and developer tooling"
+          ]
+        },
+        {
+          "article_id": "ab893ffb25f0c6f3",
+          "canonical_url": "https://decisions.fct-cf.gc.ca/fc-cf/decisions/en/item/529410/index.do",
+          "url": "https://decisions.fct-cf.gc.ca/fc-cf/decisions/en/item/529410/index.do",
+          "title": "Novartis AG v. Apotex Inc., 2026 FC 1457 — Federal Court dismisses PM(NOC) obviousness defence",
+          "source": "Federal Court of Canada",
+          "published_at": "2026-11-26T14:00:00Z",
+          "snippet": "In 2026 FC 1457, the Federal Court granted a prohibition order under the Patented Medicines (Notice of Compliance) Regulations, holding that routine formulation screening did not render the sustained-release dosage claim obvious-to-try without a self-evident pharmacokinetic target.",
+          "full_text": null,
+          "discovered_via": "rss",
+          "topic_hints": [
+            "Canadian IP law"
+          ]
+        },
+        {
+          "article_id": "c7281a801b39cd22",
+          "canonical_url": "https://ised-isde.canada.ca/site/canadian-intellectual-property-office/en/trademarks/practice-notice-section-45-expungement-2026",
+          "url": "https://ised-isde.canada.ca/site/canadian-intellectual-property-office/en/trademarks/practice-notice-section-45-expungement-2026",
+          "title": "CIPO Trademarks Opposition Board tightens Section 45 non-use expungement extension rules",
+          "source": "Canadian Intellectual Property Office",
+          "published_at": "2026-11-26T12:15:00Z",
+          "snippet": "The Trademarks Opposition Board issued an updated Section 45 practice notice capping benchmark evidentiary extensions at two months and requiring concrete invoice or packaging specimens showing trademark use in Canada during the three-year relevant period.",
+          "full_text": null,
+          "discovered_via": "rss",
+          "topic_hints": [
+            "Canadian IP law"
           ]
         }
       ]

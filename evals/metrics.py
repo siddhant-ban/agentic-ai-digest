@@ -137,6 +137,8 @@ def compute_case_metrics(
     available_topics: list[str] | None = None,
     suppressed_urls: set[str] | None = None,
     expected_developing_article_ids: list[str] | None = None,
+    expected_summary_sections: int | tuple[int, int] | None = None,
+    expected_quiet_topics: list[str] | None = None,
     clusters_formed: int | None = None,
     clustered_articles_count: int | None = None,
     active_cluster_urls: set[str] | None = None,
@@ -197,6 +199,30 @@ def compute_case_metrics(
             seen_in_digest.add(norm_u)
 
     verification_errors = list(verification.errors)
+    expectation_failed = False
+    if expected_quiet_topics is not None:
+        actual_quiet = [t.strip().lower() for t in draft.quiet_topics if t and t.strip()]
+        want_quiet = [t.strip().lower() for t in expected_quiet_topics if t and t.strip()]
+        if actual_quiet != want_quiet:
+            expectation_failed = True
+            verification_errors.append(
+                f"quiet_topics mismatch: got {draft.quiet_topics!r}, "
+                f"expected {expected_quiet_topics!r}."
+            )
+
+    if expected_summary_sections is not None and not used_fallback:
+        actual_sections = len(draft.executive_summary_sections)
+        if isinstance(expected_summary_sections, int):
+            lo, hi = expected_summary_sections, expected_summary_sections
+        else:
+            lo, hi = expected_summary_sections
+        if not (lo <= actual_sections <= hi):
+            expectation_failed = True
+            verification_errors.append(
+                f"executive_summary_sections count {actual_sections} outside expected "
+                f"range [{lo}, {hi}]."
+            )
+
     leaked_suppressed_clusters = 0
     if active_cluster_urls is not None and suppressed_urls:
         normalized_active = normalize_seen_urls(active_cluster_urls)
@@ -273,7 +299,7 @@ def compute_case_metrics(
 
     return CaseEvalResult(
         case_id=case_id,
-        schema_valid=verification.passed,
+        schema_valid=verification.passed and not expectation_failed,
         url_grounding_rate=url_grounding_rate,
         duplicate_leakage_rate=duplicate_leakage_rate,
         topic_coverage_rate=topic_coverage_rate,

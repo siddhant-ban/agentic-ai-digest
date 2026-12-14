@@ -3,6 +3,8 @@
 from agentic_emailer.delivery.protocol import EmailSender
 from agentic_emailer.delivery.renderer import (
     build_fallback_draft,
+    compute_quiet_topics,
+    format_quiet_topics_line,
     render_html,
     render_plain_text,
     render_subject,
@@ -13,6 +15,8 @@ __all__ = [
     "EmailSender",
     "SmtpEmailSender",
     "build_fallback_draft",
+    "compute_quiet_topics",
+    "format_quiet_topics_line",
     "render_html",
     "render_plain_text",
     "render_subject",

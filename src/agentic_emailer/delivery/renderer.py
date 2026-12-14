@@ -15,6 +15,10 @@ from agentic_emailer.models import (
     RawArticle,
     RecipientProfile,
 )
+from agentic_emailer.topics.matching import (
+    compute_quiet_topics,
+    format_quiet_topics_line,
+)
 
 
 def _sanitize_header_value(value: str) -> str:
@@ -73,9 +77,19 @@ def render_plain_text(
         "=" * min(len(draft.title), 72),
         "",
         "EXECUTIVE SUMMARY",
-        draft.executive_summary.strip(),
-        "",
     ]
+    if len(draft.executive_summary_sections) >= 2:
+        for sec in draft.executive_summary_sections:
+            lines.append(f"- {sec.domain}: {sec.takeaway}")
+    elif len(draft.executive_summary_sections) == 1:
+        lines.append(draft.executive_summary_sections[0].takeaway)
+    else:
+        lines.append(draft.executive_summary.strip())
+
+    quiet_line = format_quiet_topics_line(draft.quiet_topics) if draft.highlights else None
+    if quiet_line:
+        lines.append(quiet_line)
+    lines.append("")
 
     if not draft.highlights:
         lines.append("No new stories met your criteria in this window.")
@@ -145,8 +159,43 @@ def render_html(
 ) -> str:
     """Render a responsive, inline-CSS HTML email with strict HTML escaping."""
     escaped_title = html.escape(draft.title, quote=True)
-    escaped_exec = html.escape(draft.executive_summary.strip(), quote=True)
     date_label = datetime.now(UTC).strftime("%B %d, %Y")
+
+    if len(draft.executive_summary_sections) >= 2:
+        exec_items: list[str] = []
+        total_secs = len(draft.executive_summary_sections)
+        for idx, sec in enumerate(draft.executive_summary_sections):
+            esc_domain = html.escape(sec.domain, quote=True)
+            esc_takeaway = html.escape(sec.takeaway, quote=True)
+            margin_bottom = "0" if idx == total_secs - 1 else "6px"
+            exec_items.append(
+                f"<li style='margin:0 0 {margin_bottom} 0;'>"
+                f"<strong style='color:#0F172A;'>{esc_domain}:</strong> {esc_takeaway}</li>"
+            )
+        exec_body_html = (
+            "<ul style='margin:0;padding-left:18px;font-size:14px;"
+            f"line-height:1.55;color:#1E293B;'>{''.join(exec_items)}</ul>"
+        )
+    else:
+        prose_summary = (
+            draft.executive_summary_sections[0].takeaway
+            if len(draft.executive_summary_sections) == 1
+            else draft.executive_summary.strip()
+        )
+        escaped_exec = html.escape(prose_summary, quote=True)
+        exec_body_html = (
+            "<p style='margin:0;font-size:14px;line-height:1.6;color:#1E293B;'>"
+            f"{escaped_exec}</p>"
+        )
+
+    quiet_line = format_quiet_topics_line(draft.quiet_topics) if draft.highlights else None
+    quiet_html = (
+        "<div style='margin-top:8px;padding-top:6px;border-top:1px solid #DBEAFE;"
+        "font-size:12px;line-height:1.4;color:#64748B;'>"
+        f"{html.escape(quiet_line, quote=True)}</div>"
+        if quiet_line
+        else ""
+    )
 
     topic_sections: list[str] = []
     if not draft.highlights:
@@ -307,8 +356,8 @@ def render_html(
         "border-radius:0 8px 8px 0;padding:14px 16px;margin-bottom:20px;'>"
         "<div style='font-size:11px;font-weight:700;text-transform:uppercase;"
         "letter-spacing:0.08em;color:#1D4ED8;margin-bottom:6px;'>Executive Summary</div>"
-        f"<p style='margin:0;font-size:14px;line-height:1.6;color:#1E293B;'>"
-        f"{escaped_exec}</p></div>"
+        f"{exec_body_html}"
+        f"{quiet_html}</div>"
         f"{''.join(topic_sections)}"
         f"{trends_html}"
         "<p style='margin:28px 0 0 0;padding-top:14px;border-top:1px solid #E2E8F0;"
@@ -387,6 +436,7 @@ def build_fallback_draft(
             f"Compiled {len(highlights)} verified source update(s) directly from your "
             f"configured feeds and search results while automated editorial synthesis was skipped."
         ),
+        quiet_topics=compute_quiet_topics(clean_topics, highlights),
         highlights=highlights,
         notable_trends=[],
     )
