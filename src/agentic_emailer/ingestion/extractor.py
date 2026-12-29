@@ -231,16 +231,25 @@ async def extract_article_text(
     max_chars: int = 4000,
     *,
     timeout: float = 12.0,
+    client: httpx.AsyncClient | None = None,
 ) -> str | None:
     """Safely download and extract clean article body text via httpx + trafilatura."""
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        if client is not None:
             fetched = await fetch_url_safely(
                 client,
                 url,
                 max_bytes=MAX_DOWNLOAD_BYTES,
                 allowed_content_types=ALLOWED_CONTENT_TYPES,
             )
+        else:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as own_client:
+                fetched = await fetch_url_safely(
+                    own_client,
+                    url,
+                    max_bytes=MAX_DOWNLOAD_BYTES,
+                    allowed_content_types=ALLOWED_CONTENT_TYPES,
+                )
         if fetched is None:
             return None
 

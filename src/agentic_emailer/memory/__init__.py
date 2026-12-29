@@ -6,8 +6,10 @@ from agentic_emailer.config import Settings
 from agentic_emailer.memory.clustering import cluster_and_link_stories
 from agentic_emailer.memory.embeddings import (
     EMBEDDING_DIMENSIONS,
+    EmbeddingRatePacer,
     build_article_embedding_text,
     embed_texts,
+    parse_retry_delay_seconds,
 )
 from agentic_emailer.memory.local_json import LocalJsonMemoryStore
 from agentic_emailer.memory.protocol import (
@@ -34,6 +36,7 @@ def create_memory_store(settings: Settings) -> MemoryStore:
 
 __all__ = [
     "EMBEDDING_DIMENSIONS",
+    "EmbeddingRatePacer",
     "LocalJsonMemoryStore",
     "MemoryStore",
     "PriorClusterRecord",
@@ -43,4 +46,5 @@ __all__ = [
     "derive_cluster_summary",
     "embed_texts",
     "ensure_utc",
+    "parse_retry_delay_seconds",
 ]

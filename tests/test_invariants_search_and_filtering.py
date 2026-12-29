@@ -20,12 +20,19 @@ from agentic_emailer.ingestion.rss import make_article_id, normalize_url
 from agentic_emailer.ingestion.search import (
     _extract_garturlres_url,
     _parse_search_results_with_stats,
+    extract_bing_news_target_url,
     is_acceptable_search_article_url,
     is_blocked_search_domain,
     is_google_news_article_url,
+    merge_and_rank_search_articles,
 )
 from agentic_emailer.models import DigestDraft, RawArticle, RecipientProfile, StoryCluster
-from agentic_emailer.pipeline import _article_matches_topics, filter_clusters_for_recipient
+from agentic_emailer.pipeline import (
+    _article_matches_topics,
+    filter_clusters_for_recipient,
+    rank_clusters_for_recipient,
+    select_articles_for_enrichment,
+)
 
 T = TypeVar("T")
 
@@ -361,3 +368,299 @@ def test_verifier_accepts_honest_empty_quiet_day_draft() -> None:
     )
     assert result.passed
     assert result.errors == []
+
+
+def test_extract_bing_news_target_url_and_url_gate() -> None:
+    # Valid Bing News apiclick wrapper preserving target query parameters
+    wrapped = (
+        "https://www.bing.com/news/apiclick.aspx?ref=FexRss&aid=&tid=67abc"
+        "&url=https%3A%2F%2Fwww.reuters.com%2Ftechnology%2Fai-agents-2026%2F%3Fid%3D42%26page%3D2"
+        "&c=12345&mkt=en-us"
+    )
+    assert (
+        extract_bing_news_target_url(wrapped)
+        == "https://www.reuters.com/technology/ai-agents-2026/?id=42&page=2"
+    )
+
+    # Non-wrapper URL passes through unchanged
+    direct = "https://www.ciodive.com/news/agentic-ai-operating-models/876757/"
+    assert extract_bing_news_target_url(direct) == direct
+
+    # Bing wrapper with missing or non-HTTP target URL returns empty string
+    assert (
+        extract_bing_news_target_url("https://www.bing.com/news/apiclick.aspx?ref=FexRss&c=123")
+        == ""
+    )
+    assert (
+        extract_bing_news_target_url(
+            "https://www.bing.com/news/apiclick.aspx?url=javascript%3Aalert(1)"
+        )
+        == ""
+    )
+    assert (
+        extract_bing_news_target_url(
+            "https://www.bing.com/news/apiclick.aspx?url=file%3A%2F%2F%2Fetc%2Fpasswd"
+        )
+        == ""
+    )
+
+    # Un-unwrapped Bing redirect/search URLs rejected by article URL gate
+    assert not is_acceptable_search_article_url(wrapped, title="Reuters AI agents story")
+    assert not is_acceptable_search_article_url(
+        "https://news.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fexample.com%2Fstory",
+        title="Example story",
+    )
+
+
+def test_merge_and_rank_search_articles_prefers_direct_and_richer_snippets() -> None:
+    now = datetime.now(UTC)
+
+    gnews_stub_newest = _make_article(
+        "https://news.google.com/rss/articles/CBMiNewestStub123?oc=5",
+        "Newest Google News stub without snippet",
+        source="Some Outlet",
+        snippet="",
+        published_at=now - timedelta(minutes=5),
+    )
+    direct_short_snippet = _make_article(
+        "https://www.example.com/news/short-snippet-article-2026/",
+        "Direct article with short snippet",
+        source="Example Tech",
+        snippet="Short note.",
+        published_at=now - timedelta(minutes=10),
+    )
+    direct_rich_older = _make_article(
+        "https://www.reuters.com/technology/agentic-ai-rollout-2026/",
+        "Direct article with rich snippet",
+        source="Reuters",
+        snippet=(
+            "Enterprise engineering teams are adopting agentic workflows with stricter sandboxing, "
+            "evaluation gates, and cost controls across production systems."
+        ),
+        published_at=now - timedelta(hours=3),
+    )
+    # Duplicate canonical URL with a longer snippet should replace the shorter copy
+    dup_url = "https://www.ciodive.com/news/agentic-ai-operating-models/876757/"
+    dup_short = _make_article(
+        dup_url,
+        "Agentic AI calls for new operating models",
+        source="CIO Dive",
+        snippet="Brief summary.",
+        published_at=now - timedelta(hours=1),
+    )
+    dup_long = _make_article(
+        dup_url,
+        "Agentic AI calls for new operating models",
+        source="CIO Dive",
+        snippet=(
+            "Forrester reports that enterprises deploying autonomous AI agents are introducing "
+            "new governance models, audit trails, and runtime monitoring standards."
+        ),
+        published_at=now - timedelta(hours=2),
+    )
+
+    merged = merge_and_rank_search_articles(
+        [gnews_stub_newest, direct_short_snippet, dup_short, direct_rich_older, dup_long],
+        max_results=10,
+    )
+    assert [a.article_id for a in merged] == [
+        dup_long.article_id,
+        direct_rich_older.article_id,
+        direct_short_snippet.article_id,
+        gnews_stub_newest.article_id,
+    ]
+    assert merged[0].snippet == dup_long.snippet
+
+    # Respects max_results slice after ranking
+    top_two = merge_and_rank_search_articles(
+        [gnews_stub_newest, direct_short_snippet, dup_short, direct_rich_older, dup_long],
+        max_results=2,
+    )
+    assert [a.article_id for a in top_two] == [dup_long.article_id, direct_rich_older.article_id]
+
+
+def test_rank_clusters_for_recipient_prioritizes_signal_direct_richness_and_recency() -> None:
+    now = datetime.now(UTC)
+    profile = RecipientProfile(
+        id="u-rank",
+        email_address="rank@example.com",
+        topics=["AI agents"],
+        lookback_hours=36,
+    )
+
+    # 1. Developing / multi-outlet cluster (even older) ranks above singletons
+    multi_a = _make_article(
+        "https://www.reuters.com/tech/agent-governance-2026/",
+        "Agent governance rules gain traction",
+        snippet="Short note.",
+        published_at=now - timedelta(hours=6),
+    )
+    multi_b = _make_article(
+        "https://www.bloomberg.com/tech/agent-governance-2026/",
+        "Firms adopt agent governance rules",
+        snippet="Another short note.",
+        published_at=now - timedelta(hours=5),
+    )
+    c_multi = StoryCluster(
+        cluster_id="c-multi",
+        canonical_title=multi_a.title,
+        topic="AI agents",
+        articles=[multi_a, multi_b],
+    )
+
+    # 2. Direct rich singleton (>= 180 chars) ranks above newer empty GNews stub & short direct
+    rich_art = _make_article(
+        "https://www.ciodive.com/news/agent-frameworks-2026/888111/",
+        "Enterprise agent frameworks standardize tool sandboxing",
+        snippet="A" * 210,
+        published_at=now - timedelta(hours=4),
+    )
+    c_direct_rich = StoryCluster(
+        cluster_id="c-direct-rich",
+        canonical_title=rich_art.title,
+        topic="AI agents",
+        articles=[rich_art],
+    )
+
+    # 3. Direct short-snippet singleton (older & newer pair for recency tie-break)
+    short_old = _make_article(
+        "https://www.example.com/news/short-older-article/",
+        "Older short direct story",
+        snippet="Brief summary.",
+        published_at=now - timedelta(hours=3),
+    )
+    c_short_old = StoryCluster(
+        cluster_id="c-short-old",
+        canonical_title=short_old.title,
+        topic="AI agents",
+        articles=[short_old],
+    )
+    short_new = _make_article(
+        "https://www.example.com/news/short-newer-article/",
+        "Newer short direct story",
+        snippet="Brief summary.",
+        published_at=now - timedelta(hours=1),
+    )
+    c_short_new = StoryCluster(
+        cluster_id="c-short-new",
+        canonical_title=short_new.title,
+        topic="AI agents",
+        articles=[short_new],
+    )
+
+    # 4. Newest empty Google News stub ranks last
+    gnews_art = _make_article(
+        "https://news.google.com/rss/articles/CBMiEmptyNewest999?oc=5",
+        "Newest empty Google News stub",
+        snippet="",
+        published_at=now - timedelta(minutes=5),
+    )
+    c_gnews = StoryCluster(
+        cluster_id="c-gnews",
+        canonical_title=gnews_art.title,
+        topic="AI agents",
+        articles=[gnews_art],
+    )
+
+    ranked = rank_clusters_for_recipient(
+        [c_gnews, c_short_old, c_direct_rich, c_short_new, c_multi],
+        profile,
+    )
+    assert [c.cluster_id for c in ranked] == [
+        "c-multi",
+        "c-direct-rich",
+        "c-short-new",
+        "c-short-old",
+        "c-gnews",
+    ]
+
+
+def test_select_articles_for_enrichment_filters_and_round_robins_leads() -> None:
+    now = datetime.now(UTC)
+
+    # Cluster 1: lead with full_text (skip), secondary short direct (eligible), GNews (skip+count)
+    c1_full = _make_article(
+        "https://www.example.com/c1/already-full-text/",
+        "Already extracted",
+        snippet="Short.",
+        published_at=now - timedelta(hours=1),
+    ).model_copy(update={"full_text": "Full extracted body text."})
+    c1_short_lead = _make_article(
+        "https://www.example.com/c1/needs-enrichment/",
+        "Needs enrichment lead",
+        snippet="Thin snippet from RSS feed.",
+        published_at=now - timedelta(hours=2),
+    )
+    c1_short_second = _make_article(
+        "https://www.example.com/c1/secondary-article/",
+        "Needs enrichment secondary",
+        snippet="Another thin snippet.",
+        published_at=now - timedelta(hours=3),
+    )
+    c1_gnews = _make_article(
+        "https://news.google.com/rss/articles/CBMiSkipMe123?oc=5",
+        "Google News redirect",
+        snippet="",
+        published_at=now - timedelta(minutes=30),
+    )
+    c1 = StoryCluster(
+        cluster_id="c1",
+        canonical_title="Cluster 1",
+        topic="AI",
+        articles=[c1_full, c1_short_lead, c1_short_second, c1_gnews],
+    )
+
+    # Cluster 2: rich >= 550 chars (skip), cached-None URL (skip), eligible direct (selected 2nd)
+    c2_rich = _make_article(
+        "https://www.example.com/c2/rich-snippet/",
+        "Rich snippet article",
+        snippet="R" * 550,
+        published_at=now - timedelta(hours=1),
+    )
+    c2_cached_fail = _make_article(
+        "https://www.example.com/c2/paywalled-cached/",
+        "Cached failed fetch",
+        snippet="Short paywall teaser.",
+        published_at=now - timedelta(hours=1),
+    )
+    c2_eligible = _make_article(
+        "https://www.example.com/c2/eligible-lead/",
+        "Cluster 2 lead",
+        snippet="Short lead teaser for cluster 2.",
+        published_at=now - timedelta(hours=1),
+    )
+    c2 = StoryCluster(
+        cluster_id="c2",
+        canonical_title="Cluster 2",
+        topic="AI",
+        articles=[c2_rich, c2_cached_fail, c2_eligible],
+    )
+
+    cached_urls = {normalize_url(c2_cached_fail.canonical_url)}
+
+    # With max_candidates=2, selects 1 lead from c1 and 1 lead from c2 (NOT c1 secondary)
+    selected_two, skipped_gnews = select_articles_for_enrichment(
+        [c1, c2],
+        char_threshold=550,
+        max_candidates=2,
+        already_cached_urls=cached_urls,
+    )
+    assert skipped_gnews == 1
+    assert [a.article_id for a in selected_two] == [
+        c1_short_lead.article_id,
+        c2_eligible.article_id,
+    ]
+
+    # With max_candidates=5, round 2 includes c1 secondary after both leads
+    selected_all, skipped_gnews_all = select_articles_for_enrichment(
+        [c1, c2],
+        char_threshold=550,
+        max_candidates=5,
+        already_cached_urls=cached_urls,
+    )
+    assert skipped_gnews_all == 1
+    assert [a.article_id for a in selected_all] == [
+        c1_short_lead.article_id,
+        c2_eligible.article_id,
+        c1_short_second.article_id,
+    ]

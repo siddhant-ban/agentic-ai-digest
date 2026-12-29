@@ -111,6 +111,21 @@ STARTER_TOPICS: tuple[StarterTopic, ...] = (
         default_feeds=[
             RssFeedConfig(name="OpenAI News", url="https://openai.com/news/rss.xml"),
             RssFeedConfig(name="Hugging Face Blog", url="https://huggingface.co/blog/feed.xml"),
+            RssFeedConfig(
+                name="TechCrunch AI",
+                url="https://techcrunch.com/category/artificial-intelligence/feed/",
+                max_items=6,
+            ),
+            RssFeedConfig(
+                name="The Verge AI",
+                url="https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+                max_items=6,
+            ),
+            RssFeedConfig(
+                name="The Decoder",
+                url="https://the-decoder.com/feed/",
+                max_items=5,
+            ),
         ],
     ),
     StarterTopic(
@@ -124,6 +139,21 @@ STARTER_TOPICS: tuple[StarterTopic, ...] = (
             RssFeedConfig(
                 name="MIT Tech Review AI",
                 url="https://www.technologyreview.com/topic/artificial-intelligence/feed/",
+            ),
+            RssFeedConfig(
+                name="Simon Willison's Weblog",
+                url="https://simonwillison.net/atom/everything/",
+                max_items=5,
+            ),
+            RssFeedConfig(
+                name="MarkTechPost",
+                url="https://www.marktechpost.com/feed/",
+                max_items=5,
+            ),
+            RssFeedConfig(
+                name="Ars Technica AI",
+                url="https://arstechnica.com/ai/feed/",
+                max_items=5,
             ),
         ],
     ),

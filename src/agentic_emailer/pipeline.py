@@ -9,12 +9,15 @@ import logging
 import os
 import re
 import sys
+import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
@@ -32,6 +35,7 @@ from agentic_emailer.delivery.renderer import (
     render_subject,
 )
 from agentic_emailer.delivery.smtp_sender import SmtpEmailSender
+from agentic_emailer.ingestion.extractor import extract_article_text
 from agentic_emailer.ingestion.rss import (
     fetch_rss_feeds,
     is_valid_http_url,
@@ -40,7 +44,9 @@ from agentic_emailer.ingestion.rss import (
     normalize_url,
     within_lookback,
 )
+from agentic_emailer.ingestion.search import is_google_news_article_url
 from agentic_emailer.memory import (
+    EmbeddingRatePacer,
     MemoryStore,
     PriorClusterRecord,
     build_article_embedding_text,
@@ -522,9 +528,315 @@ def filter_clusters_for_recipient(
                 selected.append(cluster)
             else:
                 selected.append(cluster.model_copy(update={"articles": in_window}))
-        if len(selected) >= MAX_CLUSTERS_PER_RECIPIENT:
+
+    ranked = rank_clusters_for_recipient(
+        selected,
+        profile,
+        article_embeddings_by_id=article_embeddings_by_id,
+        topic_embeddings=topic_embeddings,
+    )
+    return ranked[:MAX_CLUSTERS_PER_RECIPIENT]
+
+
+def rank_clusters_for_recipient(
+    clusters: list[StoryCluster],
+    profile: RecipientProfile,
+    *,
+    article_embeddings_by_id: dict[str, list[float]] | None = None,
+    topic_embeddings: dict[str, list[float]] | None = None,
+) -> list[StoryCluster]:
+    """Deterministically rank clusters by signal, URL directness, richness, similarity, recency."""
+    norm_topics = [t.strip().lower() for t in profile.topics if t.strip()]
+
+    def _cluster_sort_key(cluster: StoryCluster) -> tuple[int, int, int, float, float, str]:
+        is_high_signal = 1 if (cluster.is_developing_story or len(cluster.articles) >= 2) else 0
+        has_direct = (
+            1 if any(not is_google_news_article_url(a.url) for a in cluster.articles) else 0
+        )
+        has_full_text = any(bool((a.full_text or "").strip()) for a in cluster.articles)
+        max_snippet_len = max(
+            (len((a.snippet or "").strip()) for a in cluster.articles),
+            default=0,
+        )
+        if has_full_text:
+            richness_tier = 3
+        elif max_snippet_len >= 180:
+            richness_tier = 2
+        elif max_snippet_len > 0:
+            richness_tier = 1
+        else:
+            richness_tier = 0
+
+        max_sim = 0.0
+        if topic_embeddings and norm_topics:
+            for article in cluster.articles:
+                art_emb = (
+                    article_embeddings_by_id.get(article.article_id)
+                    if article_embeddings_by_id
+                    else None
+                )
+                if not art_emb and cluster.embedding:
+                    art_emb = cluster.embedding
+                if not art_emb:
+                    continue
+                for topic_key in norm_topics:
+                    topic_vec = topic_embeddings.get(topic_key)
+                    if topic_vec:
+                        sim = _cosine_similarity(art_emb, topic_vec)
+                        if sim > max_sim:
+                            max_sim = sim
+
+        newest_ts = max(
+            (_article_sort_timestamp(a) for a in cluster.articles),
+            default=float("-inf"),
+        )
+        return (
+            -is_high_signal,
+            -has_direct,
+            -richness_tier,
+            -max_sim,
+            -newest_ts,
+            cluster.cluster_id,
+        )
+
+    return sorted(clusters, key=_cluster_sort_key)
+
+
+def select_articles_for_enrichment(
+    clusters: list[StoryCluster],
+    *,
+    char_threshold: int,
+    max_candidates: int,
+    already_cached_urls: set[str] | frozenset[str],
+    max_clusters: int | None = None,
+) -> tuple[list[RawArticle], int]:
+    """Select uncached scrapeable thin-snippet articles across top ranked clusters.
+
+    Walks clusters in ranked order selecting 1 lead candidate per cluster before considering
+    secondary articles from the same cluster, deduplicating by canonical_url.
+    Returns `(selected_articles, skipped_gnews_count)`.
+    """
+    if max_candidates <= 0 or not clusters:
+        return [], 0
+
+    normalized_cached = {normalize_url(u) for u in already_cached_urls if u and u.strip()}
+    scoped_clusters = clusters[:max_clusters] if max_clusters is not None else clusters
+
+    def _candidate_score(article: RawArticle) -> tuple[int, int, float, str]:
+        snip_len = len((article.snippet or "").strip())
+        return (
+            0 if snip_len > 0 else 1,
+            -snip_len,
+            -_article_sort_timestamp(article),
+            article.article_id,
+        )
+
+    per_cluster_eligible: list[list[RawArticle]] = []
+    skipped_gnews = 0
+    for cluster in scoped_clusters:
+        eligible: list[RawArticle] = []
+        for article in cluster.articles:
+            if (article.full_text or "").strip():
+                continue
+            if len((article.snippet or "").strip()) >= char_threshold:
+                continue
+            if is_google_news_article_url(article.url):
+                skipped_gnews += 1
+                continue
+            canon = normalize_url(article.canonical_url or article.url)
+            if canon in normalized_cached:
+                continue
+            eligible.append(article)
+        if eligible:
+            eligible.sort(key=_candidate_score)
+            per_cluster_eligible.append(eligible)
+
+    selected: list[RawArticle] = []
+    seen_canon: set[str] = set()
+    round_idx = 0
+    while len(selected) < max_candidates:
+        progressed = False
+        for eligible in per_cluster_eligible:
+            if round_idx >= len(eligible):
+                continue
+            article = eligible[round_idx]
+            canon = normalize_url(article.canonical_url or article.url)
+            if canon in seen_canon:
+                progressed = True
+                continue
+            seen_canon.add(canon)
+            selected.append(article)
+            progressed = True
+            if len(selected) >= max_candidates:
+                break
+        if not progressed:
             break
-    return selected
+        round_idx += 1
+
+    return selected, skipped_gnews
+
+
+def _apply_full_text_map(
+    clusters: list[StoryCluster],
+    text_by_canon: dict[str, str | None],
+) -> tuple[list[StoryCluster], int]:
+    """Return updated StoryCluster copies applying any non-empty cached full_text values."""
+    updated_clusters: list[StoryCluster] = []
+    hits = 0
+    for cluster in clusters:
+        changed = False
+        new_articles: list[RawArticle] = []
+        for article in cluster.articles:
+            if (article.full_text or "").strip():
+                new_articles.append(article)
+                continue
+            canon = normalize_url(article.canonical_url or article.url)
+            cached = text_by_canon.get(canon)
+            if cached and cached.strip():
+                new_articles.append(article.model_copy(update={"full_text": cached}))
+                hits += 1
+                changed = True
+            else:
+                new_articles.append(article)
+        if changed:
+            updated_clusters.append(cluster.model_copy(update={"articles": new_articles}))
+        else:
+            updated_clusters.append(cluster)
+    return updated_clusters, hits
+
+
+async def enrich_recipient_clusters(
+    clusters: list[StoryCluster],
+    profile: RecipientProfile,
+    settings: Settings,
+    budget: RunBudgetTracker,
+    enriched_text_cache: dict[str, str | None],
+    *,
+    extract_fn: Callable[..., Awaitable[str | None]] = extract_article_text,
+) -> list[StoryCluster]:
+    """Stage 4.5: concurrently enrich thin-snippet top clusters under shared budget & cache."""
+    if not clusters:
+        return clusters
+
+    tracer = get_tracer()
+    with tracer.start_as_current_span("recipient.enrich") as enrich_span:
+        enrich_span.set_attribute("recipient_id", profile.id)
+
+        # 1. Apply any positive cache hits without spending scrape budget
+        working_clusters, cache_hits = _apply_full_text_map(clusters, enriched_text_cache)
+
+        # 2. Select uncached scrapeable candidates across top ranked clusters
+        remaining_scrape_budget = max(0, budget.max_scrapes - budget.scrape_calls)
+        max_candidates = min(
+            settings.pre_synthesis_max_scrapes_per_recipient,
+            remaining_scrape_budget,
+        )
+        max_clusters = max(profile.max_highlights * 2, 12)
+        candidates, skipped_gnews = select_articles_for_enrichment(
+            working_clusters,
+            char_threshold=settings.pre_synthesis_enrich_char_threshold,
+            max_candidates=max_candidates,
+            already_cached_urls=set(enriched_text_cache.keys()),
+            max_clusters=max_clusters,
+        )
+
+        attempted = 0
+        succeeded = 0
+        new_texts: dict[str, str | None] = {}
+
+        if candidates:
+            sig = inspect.signature(extract_fn)
+            accepts_var_kw = any(
+                param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+            )
+            supports_client = accepts_var_kw or "client" in sig.parameters
+            supports_timeout = accepts_var_kw or "timeout" in sig.parameters
+
+            semaphore = asyncio.Semaphore(max(1, settings.pre_synthesis_scrape_concurrency))
+
+            async with httpx.AsyncClient(
+                timeout=settings.pre_synthesis_article_timeout_seconds,
+                follow_redirects=False,
+            ) as shared_client:
+
+                async def _fetch_one(article: RawArticle) -> tuple[str, str | None, bool]:
+                    canon = normalize_url(article.canonical_url or article.url)
+                    async with semaphore:
+                        if not budget.can_scrape():
+                            return canon, None, False
+                        try:
+                            budget.consume_scrape()
+                        except BudgetExceededError:
+                            return canon, None, False
+
+                        kwargs: dict[str, Any] = {}
+                        if supports_client:
+                            kwargs["client"] = shared_client
+                        if supports_timeout:
+                            kwargs["timeout"] = settings.pre_synthesis_article_timeout_seconds
+                        try:
+                            extracted = await extract_fn(article.url, 4000, **kwargs)
+                        except Exception as exc:
+                            logger.debug(
+                                "Stage 4.5 extraction failed for %s: %s", article.url, exc
+                            )
+                            return canon, None, True
+                        cleaned = extracted.strip() if isinstance(extracted, str) else ""
+                        return canon, (cleaned or None), True
+
+                tasks = [asyncio.create_task(_fetch_one(art)) for art in candidates]
+                done, pending = await asyncio.wait(
+                    tasks,
+                    timeout=settings.pre_synthesis_enrich_timeout_seconds,
+                )
+                if pending:
+                    logger.warning(
+                        "Stage 4.5 enrichment timeout (%.1fs) for %s: cancelling %d pending "
+                        "fetch(es) and keeping %d completed result(s)",
+                        settings.pre_synthesis_enrich_timeout_seconds,
+                        profile.id,
+                        len(pending),
+                        len(done),
+                    )
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+
+                for task in done:
+                    try:
+                        canon, text, did_attempt = task.result()
+                    except BaseException as exc:
+                        logger.debug("Stage 4.5 task raised unexpected error: %s", exc)
+                        continue
+                    if not did_attempt:
+                        continue
+                    attempted += 1
+                    enriched_text_cache[canon] = text
+                    if text:
+                        succeeded += 1
+                        new_texts[canon] = text
+
+            if new_texts:
+                working_clusters, _ = _apply_full_text_map(working_clusters, new_texts)
+
+        remaining_after = max(0, budget.max_scrapes - budget.scrape_calls)
+        enrich_span.set_attribute("cache_hits", cache_hits)
+        enrich_span.set_attribute("attempted", attempted)
+        enrich_span.set_attribute("succeeded", succeeded)
+        enrich_span.set_attribute("skipped_gnews", skipped_gnews)
+        enrich_span.set_attribute("remaining_scrape_budget", remaining_after)
+
+        logger.info(
+            "Stage 4.5 enrichment complete for %s: cache_hits=%d, attempted=%d, "
+            "succeeded=%d, skipped_gnews=%d, remaining_scrape_budget=%d",
+            profile.id,
+            cache_hits,
+            attempted,
+            succeeded,
+            skipped_gnews,
+            remaining_after,
+        )
+        return working_clusters
 
 
 def _format_articles_for_console(articles: list[RawArticle]) -> str:
@@ -1381,39 +1693,106 @@ async def run_digest_pipeline(
                 article_embeddings_by_id: dict[str, list[float]] = {}
                 topic_embeddings: dict[str, list[float]] = {}
                 if not gather_only and coalesced_candidates:
-                    try:
-                        article_embed_inputs = [
-                            build_article_embedding_text(article)
-                            for article in coalesced_candidates
-                        ]
-                        unique_topic_texts = [t.strip() for t in pooled_topics if t.strip()]
-                        combined_inputs = article_embed_inputs + unique_topic_texts
-                        combined_vectors = await embed_texts(
-                            combined_inputs, effective_settings, budget
+                    shared_pacer = (
+                        EmbeddingRatePacer(
+                            effective_settings.embedding_max_items_per_minute,
+                            window_seconds=61.0,
                         )
-                        n_articles = len(coalesced_candidates)
-                        candidate_embeddings = combined_vectors[:n_articles]
+                        if (
+                            not effective_settings.google_genai_use_vertexai
+                            and effective_settings.embedding_max_items_per_minute > 0
+                        )
+                        else None
+                    )
+                    remaining_wait_budget = effective_settings.embedding_max_wait_budget_seconds
+                    unique_topic_texts = [t.strip() for t in pooled_topics if t.strip()]
+                    article_embed_inputs = [
+                        build_article_embedding_text(article)
+                        for article in coalesced_candidates
+                    ]
+                    topic_elapsed = 0.0
+                    article_elapsed = 0.0
+
+                    # 4a. Embed topic texts first so topic_embeddings survive article failures
+                    if unique_topic_texts:
+                        t_topic_start = time.monotonic()
+                        try:
+                            topic_vectors = await embed_texts(
+                                unique_topic_texts,
+                                effective_settings,
+                                budget,
+                                rate_pacer=shared_pacer,
+                                batch_size=effective_settings.embedding_batch_size,
+                                max_wait_budget_seconds=remaining_wait_budget,
+                                max_retries=effective_settings.embedding_max_retries,
+                            )
+                            topic_elapsed = time.monotonic() - t_topic_start
+                            remaining_wait_budget = max(
+                                0.0, remaining_wait_budget - topic_elapsed
+                            )
+                            topic_embeddings = {
+                                topic_text.lower(): vec
+                                for topic_text, vec in zip(
+                                    unique_topic_texts, topic_vectors, strict=True
+                                )
+                            }
+                        except Exception as exc:
+                            topic_elapsed = time.monotonic() - t_topic_start
+                            remaining_wait_budget = max(
+                                0.0, remaining_wait_budget - topic_elapsed
+                            )
+                            logger.warning(
+                                "Stage 4 topic embeddings failed after %.1fs (%s); "
+                                "continuing without topic embeddings",
+                                topic_elapsed,
+                                exc,
+                            )
+                            topic_embeddings = {}
+
+                    # 4b. Embed candidate articles second sharing the pacer and wait budget
+                    t_art_start = time.monotonic()
+                    try:
+                        candidate_embeddings = await embed_texts(
+                            article_embed_inputs,
+                            effective_settings,
+                            budget,
+                            rate_pacer=shared_pacer,
+                            batch_size=effective_settings.embedding_batch_size,
+                            max_wait_budget_seconds=remaining_wait_budget,
+                            max_retries=effective_settings.embedding_max_retries,
+                        )
+                        article_elapsed = time.monotonic() - t_art_start
                         article_embeddings_by_id = {
                             article.article_id: vec
                             for article, vec in zip(
                                 coalesced_candidates, candidate_embeddings, strict=True
                             )
                         }
-                        topic_vectors = combined_vectors[n_articles:]
-                        topic_embeddings = {
-                            topic_text.lower(): vec
-                            for topic_text, vec in zip(
-                                unique_topic_texts, topic_vectors, strict=True
-                            )
-                        }
                     except Exception as exc:
+                        article_elapsed = time.monotonic() - t_art_start
                         logger.warning(
-                            "Stage 4 embeddings failed (%s); falling back to singleton clusters",
+                            "Stage 4 article embeddings failed after %.1fs (%s); "
+                            "falling back to singleton clusters (topic_embeddings_ok=%s)",
+                            article_elapsed,
                             exc,
+                            bool(topic_embeddings),
                         )
                         candidate_embeddings = None
                         article_embeddings_by_id = {}
-                        topic_embeddings = {}
+
+                    logger.info(
+                        "Stage 4 embeddings complete: topic_texts=%d, article_texts=%d, "
+                        "topics_ok=%s, articles_ok=%s, elapsed=%.1fs "
+                        "(topics=%.1fs, articles=%.1fs), pacing_enabled=%s",
+                        len(set(unique_topic_texts)),
+                        len(set(article_embed_inputs)),
+                        bool(topic_embeddings) if unique_topic_texts else True,
+                        candidate_embeddings is not None,
+                        topic_elapsed + article_elapsed,
+                        topic_elapsed,
+                        article_elapsed,
+                        shared_pacer is not None,
+                    )
 
                 cluster_span.set_attribute("candidate_count", len(coalesced_candidates))
                 cluster_span.set_attribute(
@@ -1437,13 +1816,18 @@ async def run_digest_pipeline(
                     password=smtp_password,
                 )
 
-            # Stage 5: Per-recipient isolated clustering, editorial loop & delivery
+            # Stage 5: Per-recipient isolated clustering, enrichment, editorial loop & delivery
             results: list[tuple[RecipientProfile, DigestDraft, DeliveryReceipt]] = []
             clusters_to_save: dict[str, StoryCluster] = {}
             cluster_recipients: dict[str, list[str]] = {}
             updated_profiles: list[RecipientProfile] = []
             all_cluster_ids_formed: set[str] = set()
             developing_cluster_ids: set[str] = set()
+            enriched_text_cache: dict[str, str | None] = {
+                normalize_url(article.canonical_url or article.url): article.full_text
+                for article in all_articles
+                if article.full_text and article.full_text.strip()
+            }
             per_recipient_deduped_total = 0
             recipients_failed = 0
             total_revisions = 0
@@ -1498,6 +1882,14 @@ async def run_digest_pipeline(
                             topic_embeddings=topic_embeddings,
                             topic_similarity_threshold=effective_settings.topic_similarity_threshold,
                         )
+                        if not gather_only and effective_settings.pre_synthesis_enrich_enabled:
+                            recipient_clusters = await enrich_recipient_clusters(
+                                recipient_clusters,
+                                effective_profile,
+                                effective_settings,
+                                budget,
+                                enriched_text_cache,
+                            )
                         recipient_articles = [a for c in recipient_clusters for a in c.articles]
 
                         if gather_only:
