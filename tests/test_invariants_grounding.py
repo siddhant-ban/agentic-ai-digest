@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from agentic_emailer.agents.verifier import sanitize_draft_grounding, verify_digest_draft
 from agentic_emailer.delivery.renderer import (
     build_fallback_draft,
@@ -12,12 +14,17 @@ from agentic_emailer.delivery.renderer import (
 )
 from agentic_emailer.ingestion.rss import is_valid_http_url, make_article_id, normalize_url
 from agentic_emailer.models import (
+    DEFAULT_PROMPT_MAX_BODY_CHARS,
+    MAX_KEY_DETAIL_CHARS,
+    MAX_KEY_DETAILS,
     Citation,
     DigestDraft,
     DigestHighlight,
     ExecutiveSummarySection,
     RawArticle,
+    StoryCluster,
 )
+from evals.metrics import EvalReport, compute_information_density_diagnostics
 
 
 def _make_article(url: str, title: str = "Test Article", source: str = "Test Source") -> RawArticle:
@@ -537,3 +544,314 @@ def test_verifier_enforces_domain_section_bounds_and_post_sanitization_consisten
         sanitized_salvaged, [art_ai, art_ai2], set(), topics_cfg
     )
     assert salvaged_check.passed, salvaged_check.errors
+
+
+def test_key_details_validator_normalizes_and_dedups() -> None:
+    art = _make_article("https://blog.example.com/model-v3", title="Model v3", source="Lab")
+    base_hl = DigestHighlight(
+        title="Model v3 Released",
+        topic="LLM releases",
+        summary="A lab released Model v3 with longer context support.",
+        why_it_matters="Expands local document processing capacity.",
+        citations=[Citation(source_name=art.source, url=art.url, article_id=art.article_id)],
+    )
+    assert base_hl.key_details == []
+
+    normalized_hl = base_hl.model_copy(
+        update={
+            "key_details": [
+                "  - 128K context window  ",
+                "* $0.40 per 1M input tokens",
+                "• 128k context window",
+                "   ",
+                "-  ",
+                "MIT license\nfor weights",
+            ]
+        }
+    )
+    # Trigger Pydantic validation explicitly as done during model construction
+    validated = DigestHighlight.model_validate(normalized_hl.model_dump())
+    assert validated.key_details == [
+        "128K context window",
+        "$0.40 per 1M input tokens",
+        "MIT license for weights",
+    ]
+
+
+def test_verifier_and_sanitizer_enforce_key_details_bounds() -> None:
+    art = _make_article("https://blog.example.com/chip-spec", title="Chip Spec", source="Fab")
+    overlong_bullet = " ".join(["benchmark"] * 30)  # 299 chars > 240
+    assert len(overlong_bullet) > MAX_KEY_DETAIL_CHARS
+
+    hl_too_many = DigestHighlight(
+        title="Chip Specs Announced",
+        topic="Semiconductors",
+        summary="New accelerator details published.",
+        why_it_matters="Raises rack-level inference density.",
+        key_details=[
+            overlong_bullet,
+            "192 GB HBM3e per package",
+            "1.2 TB/s peak memory bandwidth",
+            "Fourth extra bullet that exceeds the cap",
+        ],
+        citations=[Citation(source_name=art.source, url=art.url, article_id=art.article_id)],
+    )
+    draft = DigestDraft(
+        title="Chip Briefing",
+        executive_summary="Detailed specifications released for the latest accelerator package.",
+        highlights=[hl_too_many],
+    )
+
+    result = verify_digest_draft(draft, [art], set(), ["Semiconductors"])
+    assert not result.passed
+    assert any(f"maximum {MAX_KEY_DETAILS}" in err for err in result.errors)
+    assert any(f"maximum {MAX_KEY_DETAIL_CHARS}" in err for err in result.errors)
+
+    sanitized = sanitize_draft_grounding(draft, [art], set(), topics=["Semiconductors"])
+    assert len(sanitized.highlights) == 1
+    clean_details = sanitized.highlights[0].key_details
+    assert len(clean_details) == MAX_KEY_DETAILS
+    assert len(clean_details[0]) <= MAX_KEY_DETAIL_CHARS
+    assert clean_details[0].endswith("...")
+    assert clean_details[1:] == [
+        "192 GB HBM3e per package",
+        "1.2 TB/s peak memory bandwidth",
+    ]
+    assert verify_digest_draft(sanitized, [art], set(), ["Semiconductors"]).passed
+
+
+def test_renderer_key_details_escaping_and_omission() -> None:
+    art = _make_article("https://blog.example.com/sec-note", title="Security Note", source="CERT")
+    hl_with_details = DigestHighlight(
+        title="Runtime Advisory",
+        topic="Security",
+        summary="Patch addresses parser edge cases.",
+        why_it_matters="Prevents remote crash on crafted payloads.",
+        key_details=[
+            "Patched in v2.4.1 & v2.5.0",
+            "Blocks <script>alert(1)</script> injection vector",
+        ],
+        citations=[Citation(source_name=art.source, url=art.url, article_id=art.article_id)],
+    )
+    hl_empty = DigestHighlight(
+        title="Thin Update",
+        topic="Security",
+        summary="Brief vendor notice with no extra figures.",
+        why_it_matters="Tracks maintenance schedule.",
+        citations=[Citation(source_name=art.source, url=art.url, article_id=art.article_id)],
+    )
+
+    draft_with = DigestDraft(
+        title="Security Digest",
+        executive_summary="Two security advisories covering runtime patches and notices.",
+        highlights=[hl_with_details],
+    )
+    plain_with = render_plain_text(draft_with)
+    html_with = render_html(draft_with)
+    assert "  * Patched in v2.4.1 & v2.5.0" in plain_with
+    assert "  * Blocks <script>alert(1)</script> injection vector" in plain_with
+    assert plain_with.index("Patch addresses parser edge cases.") < plain_with.index(
+        "  * Patched in v2.4.1 & v2.5.0"
+    ) < plain_with.index("Why it matters:")
+    assert "<ul style='margin:0 0 10px 0;padding-left:18px;'>" in html_with
+    assert "Patched in v2.4.1 &amp; v2.5.0" in html_with
+    assert "Blocks &lt;script&gt;alert(1)&lt;/script&gt; injection vector" in html_with
+    assert "<script>alert(1)</script>" not in html_with
+    assert html_with.index("Patch addresses parser edge cases.") < html_with.index(
+        "<ul style='margin:0 0 10px 0;padding-left:18px;'>"
+    ) < html_with.index("Why it matters:")
+
+    draft_empty = DigestDraft(
+        title="Security Digest",
+        executive_summary="One brief security notice with no extra quantitative details.",
+        highlights=[hl_empty],
+    )
+    plain_empty = render_plain_text(draft_empty)
+    html_empty = render_html(draft_empty)
+    assert "  * " not in plain_empty
+    assert "<ul style='margin:0 0 10px 0;padding-left:18px;'>" not in html_empty
+
+
+def test_story_cluster_prompt_block_body_budget_is_3000() -> None:
+    assert DEFAULT_PROMPT_MAX_BODY_CHARS == 3000
+    marker_past_1800 = "MARKER_AT_2200"
+    marker_past_3000 = "MARKER_AT_3400"
+    body = (
+        ("a" * 2200)
+        + marker_past_1800
+        + ("b" * (3400 - 2200 - len(marker_past_1800)))
+        + marker_past_3000
+        + ("c" * 200)
+    )
+    art = _make_article("https://blog.example.com/long-post", title="Long Post").model_copy(
+        update={"full_text": body}
+    )
+    cluster = StoryCluster(
+        cluster_id="cluster-1",
+        canonical_title="Long Post",
+        topic="AI",
+        articles=[art],
+    )
+    rendered = cluster.to_prompt_block()
+    assert marker_past_1800 in rendered
+    assert marker_past_3000 not in rendered
+    assert rendered.endswith("...")
+
+
+def test_verifier_multi_section_summary_word_budget_scales_by_28() -> None:
+    topics = ["AI", "Biotech", "Semiconductors", "Energy", "IP Law"]
+    articles = [
+        _make_article(f"https://example.com/{i}", title=f"Story {i}") for i in range(len(topics))
+    ]
+    highlights = [
+        DigestHighlight(
+            title=f"Story {i}",
+            topic=topic,
+            summary=f"Grounded summary for {topic}.",
+            why_it_matters=f"Relevant update for {topic}.",
+            citations=[
+                Citation(
+                    source_name=articles[i].source,
+                    url=articles[i].url,
+                    article_id=articles[i].article_id,
+                )
+            ],
+        )
+        for i, topic in enumerate(topics)
+    ]
+
+    # 5 sections * 28 words = 140 words allowed
+    sections_140 = [
+        ExecutiveSummarySection(domain=topic, takeaway=" ".join(["word"] * 28))
+        for topic in topics
+    ]
+    draft_140 = DigestDraft(
+        title="Five Domain Briefing",
+        executive_summary_sections=sections_140,
+        highlights=highlights,
+    )
+    res_140 = verify_digest_draft(draft_140, articles, set(), topics)
+    assert res_140.passed, res_140.errors
+
+    # 141 words on 5 sections exceeds 140-word scaled cap
+    sections_141 = [
+        ExecutiveSummarySection(
+            domain=topic, takeaway=" ".join(["word"] * (29 if i == 0 else 28))
+        )
+        for i, topic in enumerate(topics)
+    ]
+    draft_141 = DigestDraft(
+        title="Five Domain Briefing Too Wordy",
+        executive_summary_sections=sections_141,
+        highlights=highlights,
+    )
+    res_141 = verify_digest_draft(draft_141, articles, set(), topics)
+    assert not res_141.passed
+    assert any("maximum 140" in err for err in res_141.errors)
+
+
+def test_information_density_diagnostics_and_legacy_baseline_compat() -> None:
+    rich_article = _make_article(
+        "https://blog.example.com/engine-3-2",
+        title="PrismVec 3.2 launches with disk-backed vector indexing",
+        source="PrismDB",
+    ).model_copy(
+        update={
+            "full_text": (
+                "PrismVec 3.2 cuts peak RAM from 64GB to 16GB per shard, lowers P95 latency "
+                "by 42% to 18ms, delivers 1.8x throughput vs v3.1, and prices SSD storage "
+                "at $0.08 per million vectors."
+            )
+        }
+    )
+
+    headline_paraphrase_draft = DigestDraft(
+        title="Dev Tools Digest",
+        executive_summary="PrismVec launched disk-backed vector indexing today.",
+        highlights=[
+            DigestHighlight(
+                title="PrismVec 3.2 launches with disk-backed vector indexing",
+                topic="AI developer tools",
+                summary="PrismVec 3.2 launched with disk-backed vector indexing.",
+                why_it_matters="Helps engineering teams index vectors.",
+                citations=[
+                    Citation(
+                        source_name=rich_article.source,
+                        url=rich_article.url,
+                        article_id=rich_article.article_id,
+                    )
+                ],
+            )
+        ],
+    )
+    body_grounded_draft = DigestDraft(
+        title="Dev Tools Digest",
+        executive_summary="PrismVec 3.2 cuts RAM to 16GB and P95 latency by 42%.",
+        highlights=[
+            DigestHighlight(
+                title="PrismVec 3.2 cuts memory and latency",
+                topic="AI developer tools",
+                summary=(
+                    "PrismVec 3.2 drops shard RAM from 64GB to 16GB and reduces P95 latency "
+                    "by 42% down to 18ms."
+                ),
+                why_it_matters="Shrinks memory-heavy vector infrastructure costs.",
+                key_details=[
+                    "Delivers 1.8x throughput versus v3.1",
+                    "SSD storage tier priced at $0.08 per million vectors",
+                ],
+                citations=[
+                    Citation(
+                        source_name=rich_article.source,
+                        url=rich_article.url,
+                        article_id=rich_article.article_id,
+                    )
+                ],
+            )
+        ],
+    )
+
+    para_ratio, para_facts = compute_information_density_diagnostics(
+        headline_paraphrase_draft, [rich_article]
+    )
+    rich_ratio, rich_facts = compute_information_density_diagnostics(
+        body_grounded_draft, [rich_article]
+    )
+    assert para_ratio is not None and rich_ratio is not None
+    assert para_facts is not None and rich_facts is not None
+    assert para_ratio < rich_ratio
+    assert para_facts < rich_facts
+    assert para_facts == 0.0
+    assert rich_facts >= 5.0
+
+    # Thin title-echo-only article yields (None, None)
+    echo_article = _make_article(
+        "https://status.example.com/notice",
+        title="Brief registry maintenance scheduled",
+        source="Status",
+    ).model_copy(update={"snippet": "Brief registry maintenance scheduled.", "full_text": None})
+    echo_draft = DigestDraft(
+        title="Status Digest",
+        executive_summary="Brief registry maintenance is scheduled.",
+        highlights=[
+            DigestHighlight(
+                title="Brief registry maintenance scheduled",
+                topic="Ops",
+                summary="Brief registry maintenance scheduled.",
+                why_it_matters="Plan deploys around the window.",
+                citations=[
+                    Citation(
+                        source_name=echo_article.source,
+                        url=echo_article.url,
+                        article_id=echo_article.article_id,
+                    )
+                ],
+            )
+        ],
+    )
+    assert compute_information_density_diagnostics(echo_draft, [echo_article]) == (None, None)
+
+    # Legacy baseline.json without information_density deserializes cleanly
+    baseline_path = Path(__file__).resolve().parent.parent / "evals" / "reports" / "baseline.json"
+    baseline = EvalReport.model_validate_json(baseline_path.read_text(encoding="utf-8"))
+    assert baseline.summary.mean_information_density is None

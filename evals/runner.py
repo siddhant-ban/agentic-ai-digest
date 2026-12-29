@@ -37,6 +37,7 @@ from evals.metrics import (
     TrajectoryEvalResult,
     aggregate_metrics,
     compute_case_metrics,
+    compute_information_density_diagnostics,
     evaluate_trajectory_case,
 )
 
@@ -52,6 +53,7 @@ HARD_GATE_DUPLICATE_LEAKAGE = 0.0
 HARD_GATE_SCHEMA_VALIDITY = 1.0
 HARD_GATE_DEVELOPING_STORY_RECALL = 0.80
 HARD_GATE_FAITHFULNESS = 4.0
+HARD_GATE_INFORMATION_DENSITY = 3.8
 
 
 def _load_json(path: Path) -> Any:
@@ -145,6 +147,14 @@ def _check_hard_gates(summary: EvalSummary, mode: str) -> list[str]:
             failures.append(
                 f"mean_faithfulness {summary.mean_faithfulness} < {HARD_GATE_FAITHFULNESS}"
             )
+        if (
+            summary.mean_information_density is None
+            or summary.mean_information_density < HARD_GATE_INFORMATION_DENSITY
+        ):
+            failures.append(
+                f"mean_information_density {summary.mean_information_density} "
+                f"< {HARD_GATE_INFORMATION_DENSITY}"
+            )
     return failures
 
 
@@ -193,6 +203,9 @@ def _format_scorecard_markdown(
         _row("mean_relevance", 2, ">= 4.00"),
         _row("mean_synthesis_quality", 2, ">= 3.80"),
         _row("mean_conciseness", 2, ">= 4.00"),
+        _row("mean_information_density", 2, ">= 3.80"),
+        _row("mean_novel_body_term_ratio", 4, "info"),
+        _row("mean_novel_body_fact_count", 4, "info"),
     ]
 
     lines = [
@@ -220,9 +233,14 @@ def _format_scorecard_markdown(
     for case in report.cases:
         judge_str = ""
         if case.judge is not None:
+            density_part = (
+                f", D={case.judge.information_density}"
+                if case.judge.information_density is not None
+                else ""
+            )
             judge_str = (
                 f" | judge(F={case.judge.faithfulness}, R={case.judge.relevance}, "
-                f"S={case.judge.synthesis_quality}, C={case.judge.conciseness})"
+                f"S={case.judge.synthesis_quality}, C={case.judge.conciseness}{density_part})"
             )
         dev_str = (
             f", dev_recall={case.developing_story_recall:.2f}"
@@ -318,6 +336,9 @@ def run_deterministic_eval(
             clusters_formed = len(unseen_articles)
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
+        novel_body_term_ratio, novel_body_fact_count = (
+            compute_information_density_diagnostics(draft, articles)
+        )
         case_results.append(
             compute_case_metrics(
                 case_id,
@@ -335,6 +356,8 @@ def run_deterministic_eval(
                 revisions=0,
                 latency_ms=latency_ms,
                 used_fallback=used_fallback,
+                novel_body_term_ratio=novel_body_term_ratio,
+                novel_body_fact_count=novel_body_fact_count,
             )
         )
 
@@ -539,6 +562,9 @@ async def run_full_eval(
             normalize_url(a.canonical_url or a.url) for c in clusters for a in c.articles
         }
         clustered_articles_count = sum(len(c.articles) for c in clusters)
+        novel_body_term_ratio, novel_body_fact_count = (
+            compute_information_density_diagnostics(editorial.draft, articles)
+        )
 
         case_results.append(
             compute_case_metrics(
@@ -560,6 +586,8 @@ async def run_full_eval(
                 latency_ms=latency_ms,
                 used_fallback=editorial.used_fallback,
                 judge=judge_scorecard,
+                novel_body_term_ratio=novel_body_term_ratio,
+                novel_body_fact_count=novel_body_fact_count,
             )
         )
 

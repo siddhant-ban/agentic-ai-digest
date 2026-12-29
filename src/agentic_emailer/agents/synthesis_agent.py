@@ -59,18 +59,28 @@ NON-NEGOTIABLE GROUNDING & QUALITY RULES:
        maps to 1 unmerged `<target_topics>` entry, reuse that topic's name as `domain`.
      * Cover EVERY active field that has highlights today (no grab-bag "Other" bucket), and OMIT
        topics with 0 highlights today (quiet topics are surfaced automatically).
-     * Scale tightness inversely with section count so total summary stays ~45-80 words (>= 40
-       chars, <= 100 words): 1 section -> 2 crisp sentences (~40-55 words); 2-3 sections -> 1
-       crisp sentence per section (~15-22 words each); 4+ sections -> 1 tight headline clause per
-       section (~10-14 words each).
-   - Each highlight's `summary`: 2-3 clear, information-dense sentences synthesizing key facts.
+     * Scale tightness inversely with section count while staying within verifier limits
+       (`<= 120` total words for 1-4 sections, `<= 28 * sections` for 5+): 1 section -> 2-3 crisp,
+       fact-dense sentences (~45-75 words); 2-3 sections -> 1-2 crisp sentences per section
+       (~20-30 words each); 4+ sections -> 1 tight, complete factual sentence per section (~15-22
+       words each).
+   - Each highlight's `summary`: 2-4 concrete, information-dense sentences when `Full Text` or a
+     rich snippet is available—explicitly extracting metrics, version numbers, architectural
+     mechanisms, named products/companies in roundups, dates, pricing, and caveats instead of
+     headline restatements or generic filler (e.g. "underscores the growing importance of...").
+     Keep concise (1-2 sentences) when the source itself is thin.
+   - Each highlight's `key_details`: 0-3 crisp, standalone factual bullets (`<= 240` chars each)
+     strictly grounded in the source text and non-redundant with `summary`—highlighting extra
+     concrete numbers, specs, versions, named products/entities, dates, pricing, or caveats.
+     Return `[]` whenever a source has no extra concrete details beyond `summary` (never
+     fabricate filler).
    - Each highlight's `why_it_matters`: 1-2 concrete sentences explaining practical impact
      grounded in the article's facts (no vague clichés).
-   - `notable_trends`: 0-3 short, grounded cross-story patterns when 3+ articles within a cohesive
-     field (or a genuine cross-field intersection story) share a concrete technical or industry
-     shift—adding an insight distinct from `executive_summary_sections` rather than paraphrasing
-     it. NEVER blend unrelated disciplines into a forced trend; return `[]` when each field has
-     only 1-2 isolated stories.
+   - `notable_trends`: 0-3 short, grounded cross-story patterns when 2-3+ stories within a
+     cohesive field (or a genuine cross-field intersection story) share a concrete technical or
+     industry shift—adding an insight distinct from `executive_summary_sections` rather than
+     paraphrasing it. NEVER blend unrelated disciplines into a forced trend; return `[]` when
+     stories are isolated.
 8. LEGAL, JUDICIAL & REGULATORY PRECISION (when applicable):
    - When summarizing court judgments, tribunal decisions, regulatory practice notices, or
      institutional/society annual reports (including PDF or HTML releases), preserve the exact

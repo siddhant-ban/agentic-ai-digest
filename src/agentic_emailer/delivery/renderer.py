@@ -101,6 +101,10 @@ def render_plain_text(
                 badge = " [DEVELOPING UPDATE]" if item.story_status == "developing_update" else ""
                 lines.append(f"- {item.title}{badge}")
                 lines.append(f"  {item.summary.strip()}")
+                for detail in item.key_details:
+                    cleaned_detail = detail.strip()
+                    if cleaned_detail:
+                        lines.append(f"  * {cleaned_detail}")
                 lines.append(f"  Why it matters: {item.why_it_matters.strip()}")
                 if item.citations:
                     sources = ", ".join(f"{c.source_name} ({c.url})" for c in item.citations)
@@ -242,6 +246,18 @@ def render_html(
                             f"margin:4px 6px 0 0;'>{source_text}</span>"
                         )
 
+                detail_items = "".join(
+                    "<li style='margin-bottom:4px;font-size:13px;line-height:1.5;color:#334155;'>"
+                    f"{html.escape(detail.strip(), quote=True)}</li>"
+                    for detail in item.key_details
+                    if detail and detail.strip()
+                )
+                key_details_html = (
+                    f"<ul style='margin:0 0 10px 0;padding-left:18px;'>{detail_items}</ul>"
+                    if detail_items
+                    else ""
+                )
+
                 citations_html = "".join(citation_pills)
                 cards.append(
                     "<div style='background-color:#FFFFFF;border:1px solid #E2E8F0;"
@@ -251,6 +267,7 @@ def render_html(
                     f"color:#0F172A;'>{escaped_item_title}</h3>"
                     f"<p style='margin:0 0 10px 0;font-size:14px;line-height:1.6;color:#334155;'>"
                     f"{escaped_summary}</p>"
+                    f"{key_details_html}"
                     "<div style='background-color:#F8FAFC;border-left:3px solid #2563EB;"
                     "padding:8px 12px;margin:0 0 10px 0;border-radius:0 6px 6px 0;'>"
                     "<span style='font-size:12px;font-weight:700;color:#1E40AF;"

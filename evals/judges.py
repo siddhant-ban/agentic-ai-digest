@@ -8,15 +8,32 @@ import logging
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from pydantic import BaseModel, Field
 
 from agentic_emailer.agents.runtime import parse_structured_output
 from agentic_emailer.budget import RunBudgetTracker
-from agentic_emailer.models import DigestDraft, RawArticle, StoryCluster
+from agentic_emailer.models import (
+    DEFAULT_PROMPT_MAX_BODY_CHARS,
+    DigestDraft,
+    RawArticle,
+    StoryCluster,
+)
 from evals.metrics import JudgeScorecard
 
 logger = logging.getLogger(__name__)
 TRANSIENT_CODES = frozenset({429, 500, 502, 503, 504})
 JUDGE_TIMEOUT_SECONDS = 90.0
+
+
+class LiveJudgeScorecard(BaseModel):
+    """Required-field schema sent to Gemini judge so information_density is always scored."""
+
+    faithfulness: int = Field(ge=1, le=5)
+    relevance: int = Field(ge=1, le=5)
+    synthesis_quality: int = Field(ge=1, le=5)
+    conciseness: int = Field(ge=1, le=5)
+    information_density: int = Field(ge=1, le=5)
+    rationale: str = Field(min_length=1)
 
 JUDGE_SYSTEM_INSTRUCTION = """You are an impartial, rigorous AI evaluation judge grading a daily
 executive news digest strictly against its frozen input source articles.
@@ -39,6 +56,13 @@ Score each dimension from 1 (very poor) to 5 (excellent):
   significance instead of merely copy-pasting headlines?
 - conciseness (1-5): Is the digest crisp, scannable, and well-structured for a 2-minute morning
   executive read (~45-80 word executive summary scaled cleanly across active domains)?
+- information_density (1-5): Do `summary` and `key_details` capture concrete facts, specs,
+  metrics, versions, named products/companies in roundups, pricing, and caveats—including details
+  located deep inside `Full Text`—instead of headline paraphrases or boilerplate filler? (5 =
+  thorough, crisp extraction of available concrete facts; <= 3 = headline restatement or generic
+  filler when concrete body facts were available. EXEMPTION: NEVER penalize brevity or
+  `key_details=[]` when the underlying source article itself is short/thin or snippet-only with
+  few concrete facts.)
 
 Provide a concise `rationale` citing specific strengths or any defects found.
 """
@@ -58,7 +82,9 @@ async def evaluate_digest_with_judge(
     budget.assert_can_call_llm()
 
     topic_lines = "\n".join(f"- {t}" for t in topics)
-    article_blocks = "\n\n".join(a.to_prompt_block(max_body_chars=1800) for a in articles)
+    article_blocks = "\n\n".join(
+        a.to_prompt_block(max_body_chars=DEFAULT_PROMPT_MAX_BODY_CHARS) for a in articles
+    )
     seen_block = "\n".join(f"- {u}" for u in sorted(seen_urls)) if seen_urls else "(none)"
     draft_json = draft.model_dump_json(indent=2)
 
@@ -101,7 +127,7 @@ async def evaluate_digest_with_judge(
                             system_instruction=JUDGE_SYSTEM_INSTRUCTION,
                             temperature=0.0,
                             response_mime_type="application/json",
-                            response_schema=JudgeScorecard,
+                            response_schema=LiveJudgeScorecard,
                         ),
                     ),
                     timeout=JUDGE_TIMEOUT_SECONDS,
@@ -141,4 +167,5 @@ async def evaluate_digest_with_judge(
     budget.consume_llm_call(input_tokens=in_tok, output_tokens=out_tok, model=model)
 
     raw_text = (response.text or "").strip()
-    return parse_structured_output(raw_text, JudgeScorecard)
+    live_scorecard = parse_structured_output(raw_text, LiveJudgeScorecard)
+    return JudgeScorecard(**live_scorecard.model_dump())

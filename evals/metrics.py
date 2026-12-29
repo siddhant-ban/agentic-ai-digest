@@ -19,6 +19,7 @@ class JudgeScorecard(BaseModel):
     relevance: int = Field(ge=1, le=5)
     synthesis_quality: int = Field(ge=1, le=5)
     conciseness: int = Field(ge=1, le=5)
+    information_density: int | None = Field(default=None, ge=1, le=5)
     rationale: str = Field(min_length=1)
 
 
@@ -40,6 +41,8 @@ class CaseEvalResult(BaseModel):
     latency_ms: float
     used_fallback: bool = False
     verification_errors: list[str] = Field(default_factory=list)
+    novel_body_term_ratio: float | None = None
+    novel_body_fact_count: float | None = None
     judge: JudgeScorecard | None = None
     draft: DigestDraft | None = None
 
@@ -74,6 +77,9 @@ class EvalSummary(BaseModel):
     mean_relevance: float | None = None
     mean_synthesis_quality: float | None = None
     mean_conciseness: float | None = None
+    mean_information_density: float | None = None
+    mean_novel_body_term_ratio: float | None = None
+    mean_novel_body_fact_count: float | None = None
 
 
 class EvalReport(BaseModel):
@@ -106,6 +112,177 @@ TOPIC_STOPWORDS = frozenset(
         "updates",
     }
 )
+
+_DENSITY_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "that",
+        "this",
+        "into",
+        "over",
+        "under",
+        "about",
+        "after",
+        "before",
+        "are",
+        "was",
+        "were",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "will",
+        "would",
+        "could",
+        "should",
+        "can",
+        "may",
+        "might",
+        "must",
+        "not",
+        "but",
+        "also",
+        "more",
+        "most",
+        "other",
+        "such",
+        "only",
+        "than",
+        "then",
+        "when",
+        "where",
+        "while",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "what",
+        "its",
+        "their",
+        "our",
+        "your",
+        "his",
+        "her",
+        "they",
+        "them",
+        "new",
+        "use",
+        "used",
+        "using",
+        "per",
+        "via",
+        "says",
+        "said",
+        "according",
+        "there",
+        "these",
+        "those",
+        "very",
+        "some",
+        "any",
+        "all",
+        "both",
+        "each",
+        "few",
+        "many",
+        "much",
+        "one",
+        "two",
+        "out",
+        "off",
+    }
+)
+
+_LEGAL_CITATION_RE = re.compile(r"\b(?:19|20)\d{2}\s+[A-Z]{2,6}\s+\d{1,5}\b")
+_CURRENCY_RE = re.compile(r"[$€£]\d+(?:,\d{3})*(?:\.\d+)?[kKmMbBtT]?(?![A-Za-z0-9])")
+_VERSION_RE = re.compile(r"(?<![$€£\d.])\bv?\d+\.\d+(?:\.\d+)*\b(?![A-Za-z%])")
+_QUANTITY_RE = re.compile(
+    r"(?<![$€£\d.])\d+(?:,\d{3})*(?:\.\d+)?"
+    r"(?:%|x|\s*(?:mwh|mw|gw|gb|mb|tb|kb|ms|kg|km|nm|ghz|mhz)|[kbt])(?![A-Za-z0-9%])",
+    flags=re.IGNORECASE,
+)
+
+
+def _content_tokens(text: str) -> set[str]:
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    return {
+        t
+        for t in tokens
+        if (len(t) >= 3 or t in {"ai", "ml"} or any(ch.isdigit() for ch in t))
+        and t not in _DENSITY_STOPWORDS
+    }
+
+
+def _concrete_fact_markers(text: str) -> set[str]:
+    markers: set[str] = set()
+    for match in _LEGAL_CITATION_RE.findall(text):
+        markers.add(" ".join(match.lower().split()))
+    for match in _CURRENCY_RE.findall(text):
+        markers.add(match.replace(",", "").lower())
+    for match in _VERSION_RE.findall(text):
+        markers.add(match.lower())
+    for match in _QUANTITY_RE.findall(text):
+        markers.add(re.sub(r"\s+", "", match.replace(",", "")).lower())
+    return markers
+
+
+def compute_information_density_diagnostics(
+    draft: DigestDraft,
+    allowed_articles: list[RawArticle],
+) -> tuple[float | None, float | None]:
+    """Compute zero-LLM novel body term ratio and concrete fact count diagnostics."""
+    by_id: dict[str, RawArticle] = {}
+    by_canon: dict[str, RawArticle] = {}
+    for article in allowed_articles:
+        by_id[article.article_id.strip()] = article
+        canon = article.canonical_url.strip() or normalize_url(article.url)
+        by_canon[canon] = article
+        by_canon[normalize_url(article.url)] = article
+
+    ratios: list[float] = []
+    fact_counts: list[int] = []
+
+    for highlight in draft.highlights:
+        matched: dict[str, RawArticle] = {}
+        for cit in highlight.citations:
+            art = by_id.get(cit.article_id.strip())
+            if art is None:
+                art = by_canon.get(normalize_url(cit.url.strip()))
+            if art is not None:
+                matched[art.article_id] = art
+        if not matched:
+            continue
+
+        title_text = " ".join(a.title for a in matched.values())
+        body_text = " ".join((a.full_text or a.snippet or "") for a in matched.values())
+
+        title_tokens = _content_tokens(title_text)
+        body_tokens = _content_tokens(body_text)
+        body_only_tokens = body_tokens - title_tokens
+        if not body_only_tokens:
+            continue
+
+        output_text = " ".join([highlight.summary, *highlight.key_details])
+        output_tokens = _content_tokens(output_text)
+        ratio = len(output_tokens & body_only_tokens) / len(output_tokens) if output_tokens else 0.0
+        ratios.append(ratio)
+
+        title_facts = _concrete_fact_markers(title_text)
+        body_only_facts = _concrete_fact_markers(body_text) - title_facts
+        output_facts = _concrete_fact_markers(output_text)
+        fact_counts.append(len(output_facts & body_only_facts))
+
+    if not ratios:
+        return None, None
+    return (
+        round(sum(ratios) / len(ratios), 4),
+        round(sum(fact_counts) / len(fact_counts), 4),
+    )
 
 
 def _topic_keywords(topic: str) -> set[str]:
@@ -147,6 +324,8 @@ def compute_case_metrics(
     latency_ms: float = 0.0,
     used_fallback: bool = False,
     judge: JudgeScorecard | None = None,
+    novel_body_term_ratio: float | None = None,
+    novel_body_fact_count: float | None = None,
 ) -> CaseEvalResult:
     """Compute deterministic schema, grounding, dedup, developing-story, and clustering metrics."""
     disallowed_urls = set(seen_urls) | set(suppressed_urls or set())
@@ -313,6 +492,8 @@ def compute_case_metrics(
         latency_ms=round(latency_ms, 1),
         used_fallback=used_fallback,
         verification_errors=verification_errors,
+        novel_body_term_ratio=novel_body_term_ratio,
+        novel_body_fact_count=novel_body_fact_count,
         judge=judge,
         draft=draft,
     )
@@ -446,6 +627,19 @@ def aggregate_metrics(
         round(sum(j.synthesis_quality for j in judged) / j_n, 2) if j_n else None
     )
     mean_conciseness = round(sum(j.conciseness for j in judged) / j_n, 2) if j_n else None
+    density_scores = [j.information_density for j in judged if j.information_density is not None]
+    mean_information_density = (
+        round(sum(density_scores) / len(density_scores), 2) if density_scores else None
+    )
+
+    term_ratios = [c.novel_body_term_ratio for c in cases if c.novel_body_term_ratio is not None]
+    mean_novel_body_term_ratio = (
+        round(sum(term_ratios) / len(term_ratios), 4) if term_ratios else None
+    )
+    fact_counts = [c.novel_body_fact_count for c in cases if c.novel_body_fact_count is not None]
+    mean_novel_body_fact_count = (
+        round(sum(fact_counts) / len(fact_counts), 4) if fact_counts else None
+    )
 
     return EvalSummary(
         schema_validity_rate=schema_validity_rate,
@@ -462,4 +656,7 @@ def aggregate_metrics(
         mean_relevance=mean_relevance,
         mean_synthesis_quality=mean_synthesis_quality,
         mean_conciseness=mean_conciseness,
+        mean_information_density=mean_information_density,
+        mean_novel_body_term_ratio=mean_novel_body_term_ratio,
+        mean_novel_body_fact_count=mean_novel_body_fact_count,
     )
