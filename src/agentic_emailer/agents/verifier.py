@@ -8,6 +8,8 @@ from agentic_emailer.ingestion.rss import (
     normalize_url,
 )
 from agentic_emailer.models import (
+    MAX_KEY_DETAIL_CHARS,
+    MAX_KEY_DETAILS,
     Citation,
     DigestDraft,
     DigestHighlight,
@@ -21,9 +23,25 @@ from agentic_emailer.topics.matching import (
 
 MIN_EXECUTIVE_SUMMARY_CHARS = 30
 MAX_EXECUTIVE_SUMMARY_WORDS = 120
-WORDS_PER_SUMMARY_SECTION = 20
+WORDS_PER_SUMMARY_SECTION = 28
 MAX_DOMAIN_LABEL_CHARS = 50
 _is_valid_http_url = is_valid_http_url
+
+
+def _truncate_detail(text: str, max_chars: int = MAX_KEY_DETAIL_CHARS) -> str:
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 3:
+        return cleaned[:max_chars]
+    budget = max_chars - 3
+    if cleaned[budget].isspace():
+        return cleaned[:budget].rstrip() + "..."
+    candidate = cleaned[:budget]
+    last_space = candidate.rfind(" ")
+    if last_space > 0:
+        return candidate[:last_space].rstrip() + "..."
+    return candidate.rstrip() + "..."
 
 
 def _build_allowed_lookups(
@@ -158,6 +176,18 @@ def verify_digest_draft(
     seen_across_highlights: dict[str, int] = {}
 
     for idx, highlight in enumerate(draft.highlights, start=1):
+        if len(highlight.key_details) > MAX_KEY_DETAILS:
+            errors.append(
+                f"Highlight #{idx} ({highlight.title!r}) has {len(highlight.key_details)} "
+                f"key_details; maximum {MAX_KEY_DETAILS}."
+            )
+        for detail_idx, detail in enumerate(highlight.key_details, start=1):
+            if len(detail) > MAX_KEY_DETAIL_CHARS:
+                errors.append(
+                    f"Highlight #{idx} ({highlight.title!r}) key_details[{detail_idx}] has "
+                    f"{len(detail)} chars; maximum {MAX_KEY_DETAIL_CHARS}."
+                )
+
         if not highlight.citations:
             errors.append(f"Highlight #{idx} ({highlight.title!r}) has no citations.")
             continue
@@ -286,8 +316,18 @@ def sanitize_draft_grounding(
             )
 
         if valid_citations:
+            clean_key_details = [
+                _truncate_detail(detail, MAX_KEY_DETAIL_CHARS)
+                for detail in highlight.key_details[:MAX_KEY_DETAILS]
+                if detail and detail.strip()
+            ]
             clean_highlights.append(
-                highlight.model_copy(update={"citations": valid_citations})
+                highlight.model_copy(
+                    update={
+                        "citations": valid_citations,
+                        "key_details": clean_key_details,
+                    }
+                )
             )
 
     clean_sections = list(draft.executive_summary_sections)

@@ -9,6 +9,10 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+_LEADING_BULLET_RE = re.compile(r"^(?:[-*•]\s+)+")
+DEFAULT_PROMPT_MAX_BODY_CHARS = 3000
+MAX_KEY_DETAILS = 3
+MAX_KEY_DETAIL_CHARS = 240
 CadenceType = Literal["daily", "every_2_days", "weekly"]
 TopicCategory = Literal[
     "AI/Tech",
@@ -205,7 +209,7 @@ class RawArticle(BaseModel):
             raise ValueError("Field must not be blank")
         return cleaned
 
-    def to_prompt_block(self, max_body_chars: int = 2000) -> str:
+    def to_prompt_block(self, max_body_chars: int = DEFAULT_PROMPT_MAX_BODY_CHARS) -> str:
         """Render a compact, citation-ready prompt block for LLM agents."""
         if self.published_at:
             dt = (
@@ -257,7 +261,7 @@ class StoryCluster(BaseModel):
             raise ValueError("Field must not be blank")
         return cleaned
 
-    def to_prompt_block(self, max_body_chars: int = 1800) -> str:
+    def to_prompt_block(self, max_body_chars: int = DEFAULT_PROMPT_MAX_BODY_CHARS) -> str:
         """Render the cluster and its source articles for Synthesis/Critic prompts."""
         lines = [
             f"=== Story Cluster: {self.cluster_id} ===",
@@ -296,6 +300,15 @@ class DigestHighlight(BaseModel):
     topic: str = Field(min_length=1)
     summary: str = Field(min_length=1)
     why_it_matters: str = Field(min_length=1)
+    key_details: list[str] = Field(
+        default_factory=list,
+        description=(
+            "0 to 3 crisp, standalone factual bullets for concrete numbers, specs, versions, "
+            "named products/entities, dates, pricing, or caveats strictly grounded in the "
+            "source text and non-redundant with summary; use [] when the source is thin or "
+            "has no extra concrete specifics."
+        ),
+    )
     story_status: Literal["new", "developing_update"] = "new"
     citations: list[Citation] = Field(default_factory=list)
 
@@ -307,8 +320,22 @@ class DigestHighlight(BaseModel):
             raise ValueError("DigestHighlight field must not be blank")
         return cleaned
 
-
-_LEADING_BULLET_RE = re.compile(r"^(?:[-*•]\s+)+")
+    @field_validator("key_details")
+    @classmethod
+    def _clean_key_details(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            stripped = _LEADING_BULLET_RE.sub("", raw.lstrip())
+            text = " ".join(stripped.split()).strip()
+            if not text:
+                continue
+            key = text.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(text)
+        return cleaned
 
 
 class ExecutiveSummarySection(BaseModel):
@@ -464,6 +491,16 @@ class CriticVerdict(BaseModel):
     approved: bool
     faithfulness_score: int = Field(ge=1, le=5)
     relevance_score: int = Field(ge=1, le=5)
+    information_density_score: int = Field(
+        ge=1,
+        le=5,
+        description=(
+            "1-5 score for concrete information density: 5 = extracts concrete "
+            "facts/specs/names present in source text (or honestly concise on thin "
+            "sources/quiet days); <=3 = headline paraphrase or generic filler when "
+            "concrete body facts were available."
+        ),
+    )
     issues: list[str] = Field(default_factory=list)
     revision_instructions: str = ""
 

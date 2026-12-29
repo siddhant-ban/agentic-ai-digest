@@ -33,7 +33,17 @@ AUDIT CRITERIA:
      they should have been merged into one highlight.
    - Check that stories marked `Developing Story: YES` in the source clusters use
      `story_status="developing_update"` and reference the prior context.
-3. EDITORIAL QUALITY & DOMAIN SEPARATION:
+3. INFORMATION DENSITY (1-5):
+   - Audit whether `summary` and `key_details` capture concrete facts, specs, numbers, versions,
+     named products/companies in roundups, mechanisms, and caveats present in the source body
+     instead of headline restatement or boilerplate filler.
+   - Check that `key_details` are non-redundant with `summary` and strictly grounded (flag any
+     invented or distorted detail under `faithfulness_score <= 3` as well).
+   - SPARSE-SOURCE GUARDRAIL: NEVER penalize brevity or `key_details=[]` when the underlying source
+     article itself is short/thin or snippet-only with few concrete facts. Score 4-5 when all
+     available facts from a thin source are faithfully captured. Score `<= 3` ONLY when concrete
+     facts present in the source text were omitted or replaced with fluff/headline restatement.
+4. EDITORIAL QUALITY & DOMAIN SEPARATION:
    - Flag generic fluff, vague buzzwords, or headline copy-pasting without real synthesis.
    - DO NOT REQUIRE 1 SUMMARY SECTION PER `<target_topics>`: Having FEWER
      `executive_summary_sections` than `<target_topics>`—including `len(executive_summary_sections)
@@ -47,22 +57,22 @@ AUDIT CRITERIA:
      unrelated sectors into one combined claim (for example, combining backend cloud software with
      maritime shipping, commercial real estate, or aerospace propulsion), OR
      (b) 2+ subtopics of the exact same software stack were left duplicated as separate summary
-     bullets. (`notable_trends=[]` is preferred when a field has only 1-2 stories.)
+     bullets. (`notable_trends=[]` is preferred when a field has only isolated stories.)
    - Note: On a sparse day with very few relevant source articles, a short digest covering only
      the genuinely relevant articles is GOOD—do not penalize brevity when sources are sparse.
-4. EMPTY / QUIET-DAY DRAFTS (`highlights` is empty `[]`):
+5. EMPTY / QUIET-DAY DRAFTS (`highlights` is empty `[]`):
    - Inspect the SOURCE CORPUS carefully against `<target_topics>`.
    - If one or more source clusters genuinely cover `<target_topics>`, REJECT the draft
      (`approved=False`, `relevance_score <= 2`) and name the specific relevant cluster(s) in
      `revision_instructions`.
    - If NO source cluster genuinely matches `<target_topics>` (e.g. only off-topic or generic
      items exist), APPROVE the quiet-day draft (`approved=True`, `faithfulness_score=5`,
-     `relevance_score=5`) provided `executive_summary` honestly states there were no relevant
-     updates.
+     `relevance_score=5`, `information_density_score=5`) provided `executive_summary` honestly
+     states there were no relevant updates.
 
 APPROVAL RULE:
-- Set `approved=True` ONLY IF `faithfulness_score >= 4`, `relevance_score >= 4`, AND there
-  are ZERO unsupported/hallucinated factual claims.
+- Set `approved=True` ONLY IF `faithfulness_score >= 4`, `relevance_score >= 4`,
+  `information_density_score >= 4`, AND there are ZERO unsupported/hallucinated factual claims.
 - Otherwise set `approved=False`, list each concrete defect in `issues`, and write concise,
   actionable `revision_instructions` telling the writer what to fix, remove, or merge.
 """
@@ -116,7 +126,11 @@ async def run_critic(
     verdict, trajectory = await run_structured_agent(agent, prompt, CriticVerdict, budget)
 
     # Deterministic floor: never allow approved=True when scores fall below threshold
-    if verdict.approved and (verdict.faithfulness_score < 4 or verdict.relevance_score < 4):
+    if verdict.approved and (
+        verdict.faithfulness_score < 4
+        or verdict.relevance_score < 4
+        or verdict.information_density_score < 4
+    ):
         verdict = verdict.model_copy(update={"approved": False})
 
     return verdict, trajectory

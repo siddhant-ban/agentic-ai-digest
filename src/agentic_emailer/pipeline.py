@@ -910,7 +910,7 @@ async def run_editorial_loop(
     revision_feedback: str | None = None
     best_verified_draft: DigestDraft | None = None
     best_verified_verdict: CriticVerdict | None = None
-    best_verified_score: tuple[bool, int, int] | None = None
+    best_verified_score: tuple[bool, int, int, int] | None = None
     last_draft: DigestDraft | None = None
     last_verdict: CriticVerdict | None = None
     revisions_used = 0
@@ -1004,6 +1004,9 @@ async def run_editorial_loop(
                 crit_span.set_attribute("approved", verdict.approved)
                 crit_span.set_attribute("faithfulness_score", verdict.faithfulness_score)
                 crit_span.set_attribute("relevance_score", verdict.relevance_score)
+                crit_span.set_attribute(
+                    "information_density_score", verdict.information_density_score
+                )
             last_verdict = verdict
         except BudgetExceededError as exc:
             best_verified_draft = draft
@@ -1024,7 +1027,12 @@ async def run_editorial_loop(
             )
             break
 
-        current_score = (verdict.approved, verdict.faithfulness_score, verdict.relevance_score)
+        current_score = (
+            verdict.approved,
+            verdict.faithfulness_score,
+            verdict.relevance_score,
+            verdict.information_density_score,
+        )
         if best_verified_score is None or current_score >= best_verified_score:
             best_verified_draft = draft
             best_verified_verdict = verdict
@@ -1032,27 +1040,32 @@ async def run_editorial_loop(
 
         if verdict.approved:
             logger.info(
-                "Critic approved draft for %s on attempt %d (faithfulness=%d, relevance=%d)",
+                "Critic approved draft for %s on attempt %d "
+                "(faithfulness=%d, relevance=%d, density=%d)",
                 profile.id,
                 attempt + 1,
                 verdict.faithfulness_score,
                 verdict.relevance_score,
+                verdict.information_density_score,
             )
             break
 
         logger.info(
-            "Critic requested revision for %s (attempt %d, faithfulness=%d, relevance=%d): %s",
+            "Critic requested revision for %s "
+            "(attempt %d, faithfulness=%d, relevance=%d, density=%d): %s",
             profile.id,
             attempt + 1,
             verdict.faithfulness_score,
             verdict.relevance_score,
+            verdict.information_density_score,
             verdict.revision_instructions[:200],
         )
         issue_lines = "\n".join(f"- {issue}" for issue in verdict.issues)
         revision_feedback = (
             f"Critic audit rejected previous draft "
             f"(faithfulness={verdict.faithfulness_score}/5, "
-            f"relevance={verdict.relevance_score}/5).\n"
+            f"relevance={verdict.relevance_score}/5, "
+            f"information_density={verdict.information_density_score}/5).\n"
             f"Issues:\n{issue_lines}\n"
             f"Revision instructions: {verdict.revision_instructions}"
         )

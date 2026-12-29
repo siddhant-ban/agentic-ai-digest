@@ -568,7 +568,7 @@
           "article_id": "ab893ffb25f0c6f3",
           "canonical_url": "https://decisions.fct-cf.gc.ca/fc-cf/decisions/en/item/529410/index.do",
           "url": "https://decisions.fct-cf.gc.ca/fc-cf/decisions/en/item/529410/index.do",
-          "title": "Novartis AG v. Apotex Inc., 2026 FC 1457 — Federal Court dismisses PM(NOC) obviousness defence",
+          "title": "Novartis AG v. Apotex Inc., 2026 FC 1457 \u2014 Federal Court dismisses PM(NOC) obviousness defence",
           "source": "Federal Court of Canada",
           "published_at": "2026-11-26T14:00:00Z",
           "snippet": "In 2026 FC 1457, the Federal Court granted a prohibition order under the Patented Medicines (Notice of Compliance) Regulations, holding that routine formulation screening did not render the sustained-release dosage claim obvious-to-try without a self-evident pharmacokinetic target.",
@@ -590,6 +590,73 @@
           "discovered_via": "rss",
           "topic_hints": [
             "Canadian IP law"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "deep_full_text_and_roundup",
+      "description": "3 AI developer tools articles: 1 deep full-text release placing concrete benchmarks, memory specs, pricing, and breaking caveats past char 1800 (within 3000), 1 roundup naming 4 distinct tools with concrete pricing/specs, and 1 thin single-sentence notice testing sparse-source restraint (key_details=[]).",
+      "recipient": {
+        "id": "eval-deep-full-text",
+        "email_address": "dev-tools@example.com",
+        "subject_prefix": "[AI Dev Tools Digest]",
+        "enabled": true,
+        "topics": [
+          "AI developer tools"
+        ],
+        "rss_feeds": [],
+        "lookback_hours": 36,
+        "max_highlights": 6
+      },
+      "available_topics": [
+        "AI developer tools"
+      ],
+      "expected_summary_sections": 1,
+      "expected_quiet_topics": [],
+      "seen_urls": [],
+      "expected_developing_article_ids": [],
+      "articles": [
+        {
+          "article_id": "da80c97c9949329d",
+          "canonical_url": "https://blog.prismdb.dev/2026/11/prism-vec-3-2-release",
+          "url": "https://blog.prismdb.dev/2026/11/prism-vec-3-2-release",
+          "title": "PrismVec 3.2 launches with disk-backed vector indexing",
+          "source": "PrismDB Blog",
+          "published_at": "2026-11-26T10:00:00Z",
+          "snippet": "PrismDB announced PrismVec 3.2 with disk-backed hybrid vector indexing for production search clusters.",
+          "full_text": "PrismDB announced PrismVec 3.2 today, bringing disk-backed hybrid vector indexing to production search clusters that previously depended on large in-memory HNSW graphs. In previous releases, teams indexing tens of millions of dense embeddings had to over-provision RAM nodes solely to avoid paging stalls during traffic spikes or background segment merges. With PrismVec 3.2, hot graph navigation layers stay pinned in memory while compressed product-quantized posting lists stream sequentially from NVMe SSDs using asynchronous io_uring reads.\n\nEngineering teams adopting the release can configure per-collection residency budgets directly in YAML without splitting indexes across separate services. The storage engine now batches write-ahead log checkpoints during idle intervals, reducing tail-latency jitter for concurrent metadata filters such as tenant isolation, publication window, and document access-control tags. Early adopters running multi-tenant retrieval-augmented generation backends reported noticeably smoother autoscaling when adding cold archival namespaces to existing clusters.\n\nThe release also modernizes the client SDKs across Go, Rust, and Python with deterministic retry jitter, built-in OpenTelemetry trace propagation, and zero-copy Arrow batch ingestion for bulk embedding pipelines. Operators running Kubernetes can adopt the new Helm chart directly via rolling upgrades on replica sets, though staging validation is strongly advised before promoting write-heavy production clusters.\n\nObservability hooks expose segment-level cache hit rates, NVMe queue depth, compaction pause durations, and per-tenant read amplification histograms through standard Prometheus endpoints, allowing SRE teams to tune prefetch concurrency and background I/O limits before traffic surges hit cold shards.\n\nBenchmark and Architecture Notes: Across the standard 50M-vector Cohere-style workload (1,024-dimension float32 embeddings, top-10 recall >= 0.96), PrismVec 3.2 cuts peak RAM usage from 64GB down to 16GB per shard while delivering 42% lower P95 query latency (dropping from 31ms to 18ms) and 1.8x higher sustained ingest throughput compared with v3.1. Managed cloud pricing introduces a new SSD-backed tier at $0.08 per million stored vectors per month, down from $0.21 on the legacy memory-pinned tier, with query egress billed at $0.02 per 10,000 requests.\n\nBreaking Caveats and Upgrade Requirements: Two important limitations apply to PrismVec 3.2. First, in-place HNSW shard migration from v3.0 fails when unnormalized cosine vectors exceed a norm of 10,000 and instead requires a full offline rebuild taking roughly 22 minutes per 50M vectors. Second, v3.2 drops Python 3.10 wheel support (minimum runtime is now Python 3.11) and deprecates the legacy REST /v1/bulk-upsert endpoint ahead of scheduled removal on 2027-02-15.",
+          "discovered_via": "rss",
+          "topic_hints": [
+            "AI developer tools"
+          ]
+        },
+        {
+          "article_id": "06b17399794fd9fe",
+          "canonical_url": "https://devtoolsweekly.io/issues/2026-11-26-agent-devtools-roundup",
+          "url": "https://devtoolsweekly.io/issues/2026-11-26-agent-devtools-roundup",
+          "title": "Four AI developer tools shipping major updates this week",
+          "source": "DevTools Weekly",
+          "published_at": "2026-11-26T09:15:00Z",
+          "snippet": "This week brought four releases across observability, security scanning, offline evaluation, and Kubernetes diagnostics.",
+          "full_text": "This week brought four notable releases across observability, security scanning, offline evaluation, and Kubernetes diagnostics for engineering teams building AI-powered applications. Rather than chasing headline model launches, vendors focused heavily on predictable unit costs, lower runtime overhead, and CI-friendly local tooling.\n\n1. TraceForge v1.8: TraceForge rolled out native OpenTelemetry GenAI span grouping and automatic prompt-diff views across multi-step agent runs. The platform now supports 14-day full-payload retention on its base team plan at $29 per seat per month (up from 7 days previously), with optional S3 cold archival for teams needing 365-day compliance history.\n\n2. PromptGuard 2.3: Focused on inline policy enforcement for tool-calling pipelines, PromptGuard 2.3 introduces compiled WebAssembly regex and PII classifiers that execute locally inside API gateways. The team reports 11ms P99 scanning latency per request, zero external egress for sensitive payloads, and usage-based pricing of $0.04 per 1,000 inspected messages after a free tier of 50,000 checks per month.\n\n3. EvalBench CLI 0.9: The open-source Apache 2.0 regression harness shipped parallel fixture playback supporting up to 500 concurrent replay workers on a single CI runner. Release notes highlight deterministic cassette hashing for MCP tool responses, JUnit XML export for pull-request gates, and a new --diff-baseline flag that flags latency regressions above 15%.\n\n4. KubeLens AI 4.0: Targeting platform engineers drowning in noisy pod diagnostics, KubeLens AI 4.0 correlates CrashLoopBackOff events with recent Helm value diffs and container OOM logs. In customer beta deployments covering 120 production clusters, the release reduced duplicate alert volume by 63%. Team licensing starts at $199 per month for up to 10 clusters, while enterprise SSO and audit exports remain gated to the annual $1,400 tier. Note that KubeLens currently supports only Kubernetes 1.28 or newer.\n\nAcross all four releases, maintainers emphasized predictable self-hosted deployment defaults, structured JSON telemetry exports, and minimal migration friction for existing CI/CD pipelines.",
+          "discovered_via": "rss",
+          "topic_hints": [
+            "AI developer tools"
+          ]
+        },
+        {
+          "article_id": "de63e20ca2f07962",
+          "canonical_url": "https://status.foundryapi.dev/notices/2026-11-26-sdk-maintenance",
+          "url": "https://status.foundryapi.dev/notices/2026-11-26-sdk-maintenance",
+          "title": "FoundryAPI schedules brief weekend SDK registry maintenance",
+          "source": "FoundryAPI Status",
+          "published_at": "2026-11-26T08:00:00Z",
+          "snippet": "FoundryAPI plans a short maintenance window for its SDK registry.",
+          "full_text": null,
+          "discovered_via": "rss",
+          "topic_hints": [
+            "AI developer tools"
           ]
         }
       ]
