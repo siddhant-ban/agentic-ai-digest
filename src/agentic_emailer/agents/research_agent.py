@@ -38,8 +38,16 @@ def _default_search_fn(
     lookback_hours: int,
     max_results: int,
     topic: str | None,
+    *,
+    decode_google_news_urls: bool = False,
 ) -> list[RawArticle]:
-    return search_news(query, lookback_hours=lookback_hours, max_results=max_results, topic=topic)
+    return search_news(
+        query,
+        lookback_hours=lookback_hours,
+        max_results=max_results,
+        topic=topic,
+        decode_google_news_urls=decode_google_news_urls,
+    )
 
 
 @dataclass
@@ -475,6 +483,20 @@ async def run_research_stage(
     if not topics and not visible_inventory:
         return list(corpus.values()), []
 
+    def _configured_default_search(
+        query: str,
+        hours: int,
+        max_results: int,
+        topic: str | None,
+    ) -> list[RawArticle]:
+        return _default_search_fn(
+            query,
+            hours,
+            max_results,
+            topic,
+            decode_google_news_urls=settings.enable_google_news_url_decode,
+        )
+
     clean_allowed_topics = [
         safe for t in topics if (safe := sanitize_topic_for_prompt(t))
     ]
@@ -484,7 +506,7 @@ async def run_research_stage(
         budget=budget,
         seen_urls=normalized_seen,
         allowed_topics=clean_allowed_topics,
-        search_fn=search_fn or _default_search_fn,
+        search_fn=search_fn or _configured_default_search,
         extract_fn=extract_fn or extract_article_text,
         max_searches_for_batch=max_searches_for_batch,
         max_scrapes_for_batch=max_scrapes_for_batch,

@@ -68,9 +68,17 @@ class Settings(BaseSettings):
     # Hard per-run budget ceilings
     max_llm_calls_per_run: int = Field(default=60, ge=1)
     max_total_tokens_per_run: int = Field(default=350_000, ge=1_000)
-    max_article_scrapes_per_run: int = Field(default=20, ge=0)
+    max_article_scrapes_per_run: int = Field(default=30, ge=0)
     max_search_calls_per_run: int = Field(default=20, ge=0)
     max_critic_revisions: int = Field(default=2, ge=0, le=5)
+
+    # Pre-synthesis article enrichment settings (Stage 4.5)
+    pre_synthesis_enrich_enabled: bool = True
+    pre_synthesis_enrich_char_threshold: int = Field(default=550, ge=0, le=2000)
+    pre_synthesis_max_scrapes_per_recipient: int = Field(default=8, ge=0, le=30)
+    pre_synthesis_scrape_concurrency: int = Field(default=4, ge=1, le=10)
+    pre_synthesis_enrich_timeout_seconds: float = Field(default=45.0, ge=5.0, le=120.0)
+    pre_synthesis_article_timeout_seconds: float = Field(default=8.0, ge=2.0, le=20.0)
 
     # Cross-day memory & semantic clustering settings
     memory_backend: Literal["local", "firestore"] = "local"
@@ -83,6 +91,10 @@ class Settings(BaseSettings):
     storyline_link_threshold: float = Field(default=0.76, ge=0.0, le=1.0)
     semantic_dedup_threshold: float = Field(default=0.94, ge=0.0, le=1.0)
     topic_similarity_threshold: float = Field(default=0.62, ge=0.0, le=1.0)
+    embedding_batch_size: int = Field(default=45, ge=1, le=100)
+    embedding_max_items_per_minute: int = Field(default=90, ge=0, le=10_000)
+    embedding_max_wait_budget_seconds: float = Field(default=150.0, ge=0.0, le=450.0)
+    embedding_max_retries: int = Field(default=4, ge=0, le=8)
 
     # Email / SMTP settings
     smtp_host: str = "smtp.gmail.com"
@@ -115,6 +127,7 @@ class Settings(BaseSettings):
     blocked_feed_domains: str = ""
 
     # Multi-topic research batching & Cloud Run Job trigger settings
+    enable_google_news_url_decode: bool = False
     research_topics_per_batch: int = Field(default=6, ge=1, le=20)
     research_max_searches_per_batch: int = Field(default=6, ge=1, le=20)
     research_max_scrapes_per_batch: int = Field(default=6, ge=1, le=20)
